@@ -1,0 +1,126 @@
+---
+title: "POST /settlement/prepare — Get a Settlement Attestation"
+sidebarTitle: "Settlement"
+description: "Compute the VWAP resolution price for an expired series, sign an EIP-712 attestation, and relay it on-chain to settle option payoffs."
+---
+
+Call `POST /settlement/prepare` when an option series has passed its expiry timestamp. The endpoint fetches YES-token trade data from the Polymarket Data API, computes the volume-weighted average price (VWAP) over the 30 minutes before expiry, maps the result to a `resolutionBps` value between 0 and 100, and signs the result as an EIP-712 `SettlementAttestation` using the resolution signer key. The response contains everything you need to call `ConvallaxCore.settleWithAttestation()` on-chain — anyone can act as the relayer.
+
+<Note>
+  The series must have already passed its expiry timestamp before you call this endpoint. Attempting settlement on a live series returns a `400` error.
+</Note>
+
+## Request
+
+<ParamField body="seriesId" type="string" required>
+  The series ID to settle, supplied as a hex string (e.g. `"0x1a2b..."`) or a decimal integer string (e.g. `"42"`). This must correspond to a series registered in `ConvallaxCore`.
+</ParamField>
+
+## Response
+
+<ResponseField name="success" type="boolean">
+  `true` when the attestation was produced successfully.
+</ResponseField>
+
+<ResponseField name="seriesId" type="string">
+  The series ID, returned as a decimal integer string for use in the on-chain call.
+</ResponseField>
+
+<ResponseField name="resolutionBps" type="number">
+  The resolution price expressed in basis points. The value is clamped to `[0, 100]`, where `0` means the YES token expired at $0.00 and `100` means it expired at $1.00. Pass this directly to `settleWithAttestation()`.
+</ResponseField>
+
+<ResponseField name="validUntil" type="number">
+  Unix timestamp after which the attestation signature is no longer valid on-chain. The window is **15 minutes** from the time of signing. You must relay the attestation before this timestamp.
+</ResponseField>
+
+<ResponseField name="signature" type="string">
+  The EIP-712 signature over the `SettlementAttestation` struct, produced by the resolution signer. Pass this as the `signature` argument to `settleWithAttestation()`.
+</ResponseField>
+
+<ResponseField name="meta" type="object">
+  Diagnostic metadata about the VWAP computation.
+
+  <Expandable title="meta fields">
+    <ResponseField name="meta.vwap" type="number">
+      The raw VWAP value in `[0, 1]` computed from Polymarket trade data, e.g. `0.592341`. This is the float that was rounded and clamped to produce `resolutionBps`.
+    </ResponseField>
+
+    <ResponseField name="meta.tradeCount" type="number">
+      Number of YES-token trades observed within the VWAP window. A low trade count may indicate thin liquidity near expiry.
+    </ResponseField>
+
+    <ResponseField name="meta.windowStart" type="number">
+      Unix timestamp for the start of the VWAP window (`expiry − 1800 seconds`).
+    </ResponseField>
+
+    <ResponseField name="meta.windowEnd" type="number">
+      Unix timestamp for the end of the VWAP window (equal to `expiry`).
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+## Example
+
+**Request**
+
+```bash
+curl -X POST https://your-relay.example.com/settlement/prepare \
+  -H "Content-Type: application/json" \
+  -d '{ "seriesId": "42" }'
+```
+
+**Response**
+
+```json
+{
+  "success": true,
+  "seriesId": "42",
+  "resolutionBps": 59,
+  "validUntil": 1717189200,
+  "signature": "0xabcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef12",
+  "meta": {
+    "vwap": 0.592341,
+    "tradeCount": 142,
+    "windowStart": 1717187400,
+    "windowEnd": 1717189200
+  }
+}
+```
+
+## Calling settleWithAttestation() On-Chain
+
+After receiving the response, relay the attestation by calling `settleWithAttestation()` on the `ConvallaxCore` contract. Use the `seriesId`, `resolutionBps`, `validUntil`, and `signature` fields directly from the response body.
+
+```javascript
+import { ethers } from "ethers";
+import ConvallaxCoreABI from "./abi/ConvallaxCore.json";
+
+const provider = new ethers.BrowserProvider(window.ethereum);
+const signer = await provider.getSigner();
+
+const core = new ethers.Contract(
+  "0xc760F8f6B8830463822be9F68eB10e1b5Dace378",
+  ConvallaxCoreABI,
+  signer
+);
+
+await core.settleWithAttestation(
+  seriesId,
+  resolutionBps,
+  validUntil,
+  signature
+);
+```
+
+Once the transaction confirms, the series is marked as settled and payoffs are computed on-chain. Holders can then call `claimHolderPayout()` and writers can call `claimWriterCollateral()`.
+
+## Who Can Call settleWithAttestation()?
+
+`settleWithAttestation()` is **permissionless** for option holders. Any address that holds a non-zero ERC-1155 balance of the series' option tokens can relay a valid attestation. The contract owner can also call it at any time. You do not need to be the original resolution signer — only the cryptographic signature needs to come from the resolution signer key.
+
+This design lets any holder trigger settlement without waiting for a centralised keeper, while preserving the attestation's cryptographic integrity.
+
+<Warning>
+  The attestation expires **15 minutes** after it is signed (`validUntil`). If you do not relay the attestation before `validUntil`, the on-chain call will revert. Fetch a fresh attestation from `POST /settlement/prepare` and try again.
+</Warning>

@@ -1,0 +1,224 @@
+---
+title: "Market Maker Integration Guide for Convallax"
+sidebarTitle: "Market Maker"
+description: "Connect to the Convallax WebSocket relay, receive RFQ broadcasts, submit competitive option quotes, and settle trades atomically on Polygon."
+---
+
+Market makers on Convallax provide liquidity by quoting options through a WebSocket-based RFQ relay. When a trader submits a request for quote, all connected market makers receive the broadcast, analyze the trade parameters, and submit competitive prices. The best quote wins the trade, and settlement happens atomically on-chain via USDC and ERC-1155 option tokens on Polygon.
+
+## How It Works
+
+<Steps>
+  <Step title="Connect to the relay">
+    Open a WebSocket connection to the maker endpoint. On success you immediately receive a `connected` message containing the protocol version and server time.
+
+    ```text
+    WS /maker/v1/ws
+    ```
+
+    If the relay requires authentication, append your API key as a query parameter:
+
+    ```text
+    WS /maker/v1/ws?apiKey=<your-key>
+    ```
+  </Step>
+
+  <Step title="Receive RFQ broadcasts">
+    When a trader submits a signed RFQ, the relay broadcasts it to all connected makers. You receive the trade envelope with option parameters, the taker's side and size, the current market price, and a deadline by which you must reply.
+
+    ```json
+    {
+      "type": "rfq",
+      "broadcastId": "broadcast-456",
+      "deadlineIso": "2026-06-15T12:00:00.800Z",
+      "envelope": {
+        "rfqId": "abc-123",
+        "conditionId": "0xa4ddc18895cc7b14810283ef8f113939abffd3969c6a0e37f1897110c67e6f73",
+        "optionType": 0,
+        "strikeBps": 5000,
+        "expiryUnix": 1735689600,
+        "tradeSide": 0,
+        "tradeSizeMicro": 10000000,
+        "currentYesBps": 6200
+      }
+    }
+    ```
+  </Step>
+
+  <Step title="Submit your quote">
+    Price the option and send your quote before `deadlineIso`. Quotes that arrive after the deadline are silently discarded.
+
+    ```json
+    {
+      "type": "quote",
+      "broadcastId": "broadcast-456",
+      "makerId": "my-mm-id",
+      "quote": {
+        "rfq_id": "abc-123",
+        "side": "sell",
+        "price": 0.12,
+        "size": 10,
+        "greeks": { "delta": 0.45, "theta": -0.02 },
+        "spread_bps": 200,
+        "expires_in_ms": 5000
+      }
+    }
+    ```
+  </Step>
+
+  <Step title="Win and settle">
+    If your quote is selected, the relay returns a signed on-chain `Order` to the taker. The taker calls `ConvallaxRFQSettlement.fill()` to complete the atomic swap — USDC and option tokens exchange hands in a single transaction.
+  </Step>
+</Steps>
+
+## Core Quoting Loop
+
+| Step | Action |
+|------|--------|
+| Connect | `WS /maker/v1/ws` — receive `connected` message |
+| Listen | Receive `rfq` messages with trade parameters |
+| Quote | Reply with `quote` message before `deadlineIso` |
+| Win | Relay returns signed on-chain order to taker |
+| Settle | Taker calls `fill()` — atomic on-chain settlement |
+
+## Winner Selection
+
+| Taker action | Winning quote |
+|-------------|---------------|
+| **Buying** options | **Lowest** valid price wins |
+| **Selling** options | **Highest** valid price wins |
+
+## Quote Validation Rules
+
+Your quote must pass all of the following checks before it is eligible for winner selection:
+
+| Rule | Constraint |
+|------|-----------|
+| `rfq_id` match | Must match the original RFQ ID |
+| Side | Must be opposite to the taker's side (taker buys → you sell) |
+| Size | Must be ≥ 50% of the requested `tradeSizeMicro` |
+| Price | Must be in `(0, 1)` |
+| No-arbitrage | Price ≤ maximum payoff (≤ `1 − K` for calls, ≤ `K` for puts) |
+| Timeliness | Must arrive before `deadlineIso` |
+
+## On-Chain Integration
+
+Settling a trade requires three on-chain steps. Complete the approval and inventory steps once during setup; signing happens automatically when your quote wins.
+
+### 1 — Pre-mint option token inventory
+
+Before you can sell options you must hold the corresponding ERC-1155 tokens. Call `mint()` on `ConvallaxCore` to create inventory for a given series:
+
+```solidity
+// ConvallaxCore — 0xc760F8f6B8830463822be9F68eB10e1b5Dace378
+ConvallaxCore.mint(bytes32 seriesId, uint256 amount)
+```
+
+`amount` is denominated in micro-units (1 option = 1 000 000). Mint before connecting to the relay so you are always ready to fill.
+
+### 2 — Approve the settlement contract
+
+The settlement contract needs permission to transfer your option tokens when a fill occurs. Call `setApprovalForAll` on `ConvallaxOptionToken` once per maker wallet:
+
+```solidity
+// ConvallaxOptionToken — 0xd6F69CecCdf846563bE20A860F0A38D3e9324959
+ConvallaxOptionToken.setApprovalForAll(
+  address operator,  // ConvallaxRFQSettlement — 0xC6Eb814Cc01189e20B2DB2D2a22Ed2DcAC404992
+  bool approved      // true
+)
+```
+
+Settlement will revert if this approval is missing.
+
+### 3 — Fill (executed by the taker)
+
+After your quote wins, the taker submits the signed order to the settlement contract:
+
+```solidity
+// ConvallaxRFQSettlement — 0xC6Eb814Cc01189e20B2DB2D2a22Ed2DcAC404992
+ConvallaxRFQSettlement.fill(Order calldata order, bytes calldata makerSignature)
+```
+
+You do not call `fill()` yourself — the relay returns the signed order data and the taker calls it.
+
+### Cancel a nonce
+
+To invalidate a previously signed order before it is filled, cancel the nonce:
+
+```solidity
+ConvallaxRFQSettlement.cancelNonce(uint256 nonce)
+```
+
+### Contract addresses (Polygon)
+
+| Contract | Address |
+|----------|---------|
+| `ConvallaxCore` | `0xc760F8f6B8830463822be9F68eB10e1b5Dace378` |
+| `ConvallaxOptionToken` | `0xd6F69CecCdf846563bE20A860F0A38D3e9324959` |
+| `ConvallaxRFQSettlement` | `0xC6Eb814Cc01189e20B2DB2D2a22Ed2DcAC404992` |
+
+## Check Relay Status
+
+Verify your connection and see how many makers are currently online:
+
+```bash
+GET /maker/v1/status
+```
+
+```json
+{
+  "protocolVersion": 1,
+  "makersConnected": 3,
+  "wsPath": "/maker/v1/ws"
+}
+```
+
+## Node.js Starter
+
+A minimal WebSocket client to get you connected and quoting:
+
+```javascript
+import WebSocket from 'ws';
+
+const ws = new WebSocket('wss://your-relay.example.com/maker/v1/ws');
+
+ws.on('open', () => {
+  console.log('Connected to Convallax relay');
+});
+
+ws.on('message', (data) => {
+  const msg = JSON.parse(data);
+
+  if (msg.type === 'connected') {
+    console.log('Protocol version:', msg.protocolVersion);
+    console.log('Server time:', msg.serverTime);
+  }
+
+  if (msg.type === 'rfq') {
+    const { broadcastId, envelope } = msg;
+    const { rfqId, strikeBps, optionType, tradeSide, tradeSizeMicro } = envelope;
+
+    // Compute your price here
+    const price = computePrice(envelope);
+
+    ws.send(JSON.stringify({
+      type: 'quote',
+      broadcastId,
+      makerId: 'my-mm',
+      quote: {
+        rfq_id: rfqId,
+        side: tradeSide === 0 ? 'sell' : 'buy',
+        price,
+        size: tradeSizeMicro / 1_000_000,
+      },
+    }));
+  }
+});
+
+// Respond to server heartbeat pings to keep the connection alive
+ws.on('ping', () => ws.pong());
+```
+
+## Get Started
+
+If you're interested in becoming a liquidity provider on Convallax, contact us at [hello@convallax.xyz](mailto:hello@convallax.xyz) to discuss onboarding, integration support, and partnership terms.

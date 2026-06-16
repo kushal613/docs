@@ -1,0 +1,216 @@
+---
+title: "WebSocket Protocol Reference for Convallax Makers"
+sidebarTitle: "WebSocket"
+description: "Full WebSocket message reference for the Convallax maker relay — connection handshake, RFQ broadcast fields, quote submission schema, and heartbeat."
+---
+
+The Convallax maker relay uses a persistent WebSocket connection to distribute RFQ broadcasts in real time. Makers connect once, receive trade requests as they arrive, and submit quotes before each broadcast's deadline. This page documents every message type, field, and validation rule you need to integrate.
+
+## Connecting
+
+Open a connection to the maker WebSocket endpoint:
+
+```text
+wss://your-relay.example.com/maker/v1/ws
+```
+
+If the relay requires authentication, include your API key as a query parameter:
+
+```text
+wss://your-relay.example.com/maker/v1/ws?apiKey=<your-key>
+```
+
+If an API key is configured on the relay and you omit it or supply an incorrect value, the connection is closed immediately with code `4001`.
+
+## Authentication
+
+On every successful connection — authenticated or open — the server sends a `connected` message:
+
+```json
+{
+  "type": "connected",
+  "protocolVersion": 1,
+  "serverTime": "2026-06-15T12:00:00.000Z"
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `type` | string | Always `"connected"` |
+| `protocolVersion` | number | Current relay protocol version |
+| `serverTime` | string | Server UTC time at connection (ISO 8601) |
+
+## Keep-Alive
+
+The server sends a WebSocket **ping** every 30 seconds. Your client must respond with a **pong** to maintain the connection. Most WebSocket libraries handle this automatically; if yours does not, call `ws.pong()` in the `ping` event handler.
+
+## Messages
+
+### Server → Maker
+
+#### `rfq` — New RFQ broadcast
+
+Sent when a trader submits a signed request for quote. You have until `deadlineIso` to reply with a `quote` message. Quotes that arrive after the deadline are silently discarded.
+
+```json
+{
+  "type": "rfq",
+  "broadcastId": "broadcast-456",
+  "deadlineIso": "2026-06-15T12:00:00.800Z",
+  "envelope": {
+    "rfqId": "abc-123",
+    "conditionId": "0xa4ddc18895cc7b14810283ef8f113939abffd3969c6a0e37f1897110c67e6f73",
+    "optionType": 0,
+    "strikeBps": 5000,
+    "expiryUnix": 1735689600,
+    "tradeSide": 0,
+    "tradeSizeMicro": 10000000,
+    "currentYesBps": 6200
+  }
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `broadcastId` | string | Unique ID for this broadcast — include in your `quote` reply |
+| `deadlineIso` | string | ISO 8601 deadline; quotes arriving after this are discarded |
+| `envelope.rfqId` | string | Unique RFQ identifier — include as `quote.rfq_id` |
+| `envelope.conditionId` | string | Polymarket market condition ID |
+| `envelope.optionType` | number | `0` = Call, `1` = Put |
+| `envelope.strikeBps` | number | Strike price in basis points of $1 (e.g. `5000` = $0.50) |
+| `envelope.expiryUnix` | number | Option expiry as a Unix timestamp |
+| `envelope.tradeSide` | number | `0` = taker is buying, `1` = taker is selling |
+| `envelope.tradeSizeMicro` | number | Requested trade size in micro-units (divide by 1 000 000 for whole options) |
+| `envelope.currentYesBps` | number | Current Polymarket YES token price in basis points (e.g. `6200` = $0.62) |
+
+### Maker → Server
+
+#### `quote` — Submit a quote
+
+Send this message to respond to an RFQ broadcast. It must be sent before `deadlineIso`.
+
+```json
+{
+  "type": "quote",
+  "broadcastId": "broadcast-456",
+  "makerId": "my-mm-id",
+  "quote": {
+    "rfq_id": "abc-123",
+    "side": "sell",
+    "price": 0.12,
+    "size": 10,
+    "greeks": {
+      "delta": 0.45,
+      "theta": -0.02
+    },
+    "spread_bps": 200,
+    "expires_in_ms": 5000
+  }
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `type` | string | Must be `"quote"` |
+| `broadcastId` | string | Must match the `broadcastId` from the RFQ |
+| `makerId` | string | Your unique maker identifier |
+| `quote.rfq_id` | string | Must match `envelope.rfqId` from the RFQ |
+| `quote.side` | string | `"buy"` or `"sell"` — must be the **opposite** of the taker's side |
+| `quote.price` | number | Your quoted price per option, in the open interval `(0, 1)` |
+| `quote.size` | number | Number of whole options you are willing to trade |
+| `quote.greeks` | object | Optional — `delta` and `theta` for informational purposes |
+| `quote.spread_bps` | number | Optional — your bid-ask spread in basis points |
+| `quote.expires_in_ms` | number | Optional — how long your quote remains valid in milliseconds |
+
+## Quote Validation
+
+Every quote is validated before being considered for winner selection:
+
+| Check | Requirement |
+|-------|-------------|
+| `broadcastId` | Must match an active, non-expired broadcast |
+| `quote.rfq_id` | Must match the original RFQ |
+| `quote.side` | Must be the mirror of the taker's side |
+| `quote.size` | Must be ≥ 50% of the requested `tradeSizeMicro` (in whole options) |
+| `quote.price` | Must be in the open interval `(0, 1)` |
+| No-arbitrage | Price must not exceed the maximum payoff: ≤ `1 − K` for calls, ≤ `K` for puts |
+| Timeliness | Must arrive before `deadlineIso` |
+
+## Protocol Version
+
+The current protocol version is **1**. Check `protocolVersion` in the `connected` message on startup to ensure your client is compatible with the relay.
+
+## On-Chain Settlement
+
+When your quote wins, the relay returns a signed `Order` struct to the taker. Settlement is then completed on-chain in a single call by the taker:
+
+```solidity
+// ConvallaxRFQSettlement — 0xC6Eb814Cc01189e20B2DB2D2a22Ed2DcAC404992
+ConvallaxRFQSettlement.fill(Order calldata order, bytes calldata makerSignature)
+```
+
+For settlement to succeed, your maker wallet must have already called `setApprovalForAll` on `ConvallaxOptionToken`:
+
+```solidity
+// ConvallaxOptionToken — 0xd6F69CecCdf846563bE20A860F0A38D3e9324959
+ConvallaxOptionToken.setApprovalForAll(
+  0xC6Eb814Cc01189e20B2DB2D2a22Ed2DcAC404992, // ConvallaxRFQSettlement
+  true
+)
+```
+
+To invalidate a signed order before it is filled, cancel the nonce:
+
+```solidity
+ConvallaxRFQSettlement.cancelNonce(uint256 nonce)
+```
+
+See the [Market Maker Integration Guide](/guides/market-maker) for full on-chain setup instructions, including pre-minting inventory via `ConvallaxCore.mint()`.
+
+## Example: Full Connection Lifecycle
+
+```javascript
+import WebSocket from 'ws';
+
+const ws = new WebSocket('wss://your-relay.example.com/maker/v1/ws');
+
+ws.on('open', () => console.log('Connected'));
+
+ws.on('message', (raw) => {
+  const msg = JSON.parse(raw);
+
+  switch (msg.type) {
+    case 'connected':
+      console.log(`Relay v${msg.protocolVersion} at ${msg.serverTime}`);
+      break;
+
+    case 'rfq': {
+      const { broadcastId, envelope } = msg;
+      const { rfqId, optionType, strikeBps, tradeSide, tradeSizeMicro } = envelope;
+
+      console.log(`RFQ ${rfqId}: ${optionType === 0 ? 'Call' : 'Put'} @ K=${strikeBps}bps`);
+      console.log(`  Side: ${tradeSide === 0 ? 'buy' : 'sell'}, Size: ${tradeSizeMicro / 1e6}`);
+
+      // Compute your price here
+      const price = computePrice(envelope);
+
+      ws.send(JSON.stringify({
+        type: 'quote',
+        broadcastId,
+        makerId: 'my-mm',
+        quote: {
+          rfq_id: rfqId,
+          side: tradeSide === 0 ? 'sell' : 'buy',
+          price,
+          size: tradeSizeMicro / 1e6,
+        },
+      }));
+      break;
+    }
+  }
+});
+
+// Respond to server heartbeat pings to keep the connection alive
+ws.on('ping', () => ws.pong());
+ws.on('close', () => console.log('Disconnected'));
+```

@@ -1,0 +1,102 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "luma",
+  "name": "Convallax",
+  "description": "Convallax is the options layer for prediction markets — trade European calls and puts on Polymarket YES outcomes, collateralized in USDC, settled on Polygon.",
+  "colors": {
+    "primary": "#7C3AED",
+    "light": "#A78BFA",
+    "dark": "#5B21B6"
+  },
+  "appearance": {
+    "default": "dark"
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "Trade",
+        "href": "https://convallax.xyz/predict"
+      }
+    ],
+    "primary": {
+      "type": "button",
+      "label": "Launch App",
+      "href": "https://convallax.xyz/predict"
+    }
+  },
+  "footer": {
+    "socials": {
+      "x": "https://x.com/convallax",
+      "github": "https://github.com/convallax"
+    }
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "guides/testnet"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "guides/options",
+              "guides/lifecycle",
+              "guides/settlement"
+            ]
+          },
+          {
+            "group": "Market Makers",
+            "pages": [
+              "guides/market-maker",
+              "guides/websocket"
+            ]
+          },
+          {
+            "group": "Help",
+            "pages": [
+              "guides/faq"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Overview",
+            "pages": [
+              "api-reference/introduction"
+            ]
+          },
+          {
+            "group": "Trading",
+            "pages": [
+              "api-reference/quote",
+              "api-reference/rfq",
+              "api-reference/execute"
+            ]
+          },
+          {
+            "group": "Settlement",
+            "pages": [
+              "api-reference/settlement"
+            ]
+          },
+          {
+            "group": "Utilities",
+            "pages": [
+              "api-reference/faucet",
+              "api-reference/status"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

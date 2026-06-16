@@ -1,0 +1,63 @@
+---
+title: "Status & Health Endpoints for the Convallax Relay"
+sidebarTitle: "Status"
+description: "Check relay availability with a plain-text health ping or retrieve live connected market maker count and protocol version as JSON."
+---
+
+The Convallax relay exposes two lightweight endpoints for monitoring its availability and connectivity. Use `GET /` as a simple liveness check before submitting RFQs, and use `GET /maker/v1/status` to inspect the relay's protocol version, WebSocket path, and the number of market makers currently connected and available to quote.
+
+## GET /
+
+A plain-text health check that confirms the relay process is running and accepting connections. The endpoint takes no parameters and returns no JSON — just the string `Server is running` with a `200 OK` status.
+
+### Example
+
+```bash
+curl https://your-relay.example.com/
+```
+
+**Response**
+
+```text
+Server is running
+```
+
+<Tip>
+  Poll `GET /` as a lightweight uptime check before submitting RFQs or settlement requests. A non-`200` response or a connection error means the relay is unavailable and you should wait before retrying.
+</Tip>
+
+## GET /maker/v1/status
+
+Returns a JSON object describing the relay's current state: the WebSocket protocol version, the number of external market makers connected via `WS /maker/v1/ws`, and the WebSocket path they connect to. This endpoint takes no parameters.
+
+### Response
+
+<ResponseField name="protocolVersion" type="number">
+  The integer version of the maker WebSocket protocol currently active on this relay, e.g. `1`. Market maker clients should validate this matches the version they implement before submitting quotes.
+</ResponseField>
+
+<ResponseField name="makersConnected" type="number">
+  The number of external market maker WebSocket connections currently open and authenticated. A value of `0` means the relay will fall back entirely to its internal model-based quotes when processing RFQs.
+</ResponseField>
+
+<ResponseField name="wsPath" type="string">
+  The WebSocket path market makers connect to, always `"/maker/v1/ws"`. Append an `?apiKey=` query parameter when the relay requires authentication.
+</ResponseField>
+
+### Example
+
+**Request**
+
+```bash
+curl https://your-relay.example.com/maker/v1/status
+```
+
+**Response**
+
+```json
+{
+  "protocolVersion": 1,
+  "makersConnected": 3,
+  "wsPath": "/maker/v1/ws"
+}
+```

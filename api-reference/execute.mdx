@@ -1,0 +1,228 @@
+---
+title: "POST /execute — Accept a Quote and Get On-Chain Order"
+sidebarTitle: "Execute Trade"
+description: "Accept the winning quote from POST /rfq. The relay returns a maker-signed on-chain order struct ready to pass directly to ConvallaxRFQSettlement.fill()."
+---
+
+After receiving a winning quote from `POST /rfq`, call this endpoint to accept it. The relay resolves the option series on-chain, ensures the market maker has sufficient inventory, and returns a maker-signed EIP-712 `Order` struct. Pass that struct and the accompanying `makerSignature` directly to `ConvallaxRFQSettlement.fill()` to settle the trade atomically on Polygon Amoy.
+
+<Warning>
+  The signed order contains a `validUntil` timestamp. Call `fill()` promptly — once that timestamp passes, the contract will reject the order and you must restart the RFQ flow.
+</Warning>
+
+---
+
+## Request
+
+<ParamField body="rfq" type="object" required>
+  The complete signed RFQ envelope you submitted to `POST /rfq`. Pass the entire request body from that call — including `payload`, `signature`, and `signatureEncoding` — unchanged.
+</ParamField>
+
+<ParamField body="quote" type="object" required>
+  The winning quote object returned in the `quote` field of the `POST /rfq` response. Pass it back verbatim so the relay can resolve which market maker to book against.
+</ParamField>
+
+---
+
+## Response
+
+<ResponseField name="success" type="boolean">
+  `true` when the relay successfully resolved the series, signed the order, and is ready for on-chain settlement.
+</ResponseField>
+
+<ResponseField name="onchain" type="object">
+  Everything you need to call `fill()` on-chain.
+
+  <Expandable title="onchain fields">
+    <ResponseField name="onchain.order" type="object">
+      The EIP-712 `Order` struct signed by the market maker.
+
+      <Expandable title="order fields">
+        <ResponseField name="onchain.order.maker" type="string">
+          Checksummed address of the market maker wallet that signed the order.
+        </ResponseField>
+
+        <ResponseField name="onchain.order.seriesId" type="string">
+          The option series identifier — also the ERC-1155 token ID for the option contract on `ConvallaxCore`.
+        </ResponseField>
+
+        <ResponseField name="onchain.order.optionAmount" type="string">
+          Number of option tokens involved in the trade, in raw 1e6 units (e.g. `"10000000"` = 10 contracts).
+        </ResponseField>
+
+        <ResponseField name="onchain.order.premiumAmount" type="string">
+          Total USDC premium for the trade, in raw 1e6 units (e.g. `"1200000"` = 1.20 USDC).
+        </ResponseField>
+
+        <ResponseField name="onchain.order.makerSelling" type="boolean">
+          `true` when the market maker is selling options to you (you are buying). `false` when the market maker is buying options from you (you are selling).
+        </ResponseField>
+
+        <ResponseField name="onchain.order.taker" type="string">
+          Taker address restriction. `"0x0000000000000000000000000000000000000000"` means any wallet may call `fill()` with this order.
+        </ResponseField>
+
+        <ResponseField name="onchain.order.validUntil" type="number">
+          Unix timestamp (seconds) after which the contract will reject this order. Call `fill()` before this time.
+        </ResponseField>
+
+        <ResponseField name="onchain.order.nonce" type="number">
+          Replay-protection nonce. The contract consumes this nonce on a successful `fill()` call.
+        </ResponseField>
+      </Expandable>
+    </ResponseField>
+
+    <ResponseField name="onchain.makerSignature" type="string">
+      The EIP-712 signature over the `Order` struct, produced by the market maker's private key. Pass this as the second argument to `fill()`.
+    </ResponseField>
+
+    <ResponseField name="onchain.settlementAddress" type="string">
+      Address of the `ConvallaxRFQSettlement` contract you must call `fill()` on: `"0xC6Eb814Cc01189e20B2DB2D2a22Ed2DcAC404992"`.
+    </ResponseField>
+
+    <ResponseField name="onchain.domain" type="object">
+      The EIP-712 domain under which the market maker signed the order.
+
+      <Expandable title="domain fields">
+        <ResponseField name="onchain.domain.name" type="string">
+          `"ConvallaxRFQSettlement"`
+        </ResponseField>
+
+        <ResponseField name="onchain.domain.version" type="string">
+          `"1"`
+        </ResponseField>
+
+        <ResponseField name="onchain.domain.chainId" type="number">
+          `80002` (Polygon Amoy testnet).
+        </ResponseField>
+
+        <ResponseField name="onchain.domain.verifyingContract" type="string">
+          `"0xC6Eb814Cc01189e20B2DB2D2a22Ed2DcAC404992"` — the settlement contract address.
+        </ResponseField>
+      </Expandable>
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+## Example
+
+### Request
+
+```bash
+curl -X POST https://your-relay.example.com/execute \
+  -H "Content-Type: application/json" \
+  -d '{
+    "rfq": {
+      "payload": {
+        "version": 2,
+        "rfqId": "abc-123",
+        "wallet": "0xTraderAbCd1234000000000000000000000000Dead",
+        "conditionId": "0xa4ddc188b96f4a5c6e5d7a0b2e13f9c123456789abcdef0123456789abcdef01",
+        "optionType": 0,
+        "strikeBps": 50,
+        "expiryUnix": 1735689600,
+        "tradeSide": 0,
+        "tradeSizeMicro": 10000000
+      },
+      "signature": "0x1b3af2c9e4d85a762b0fe1c3d5a7b8e9f0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef1c",
+      "signatureEncoding": "eip712"
+    },
+    "quote": {
+      "rfq_id": "abc-123",
+      "side": "buy",
+      "price": 0.12,
+      "size": 10,
+      "makerId": "mm-1"
+    }
+  }'
+```
+
+### Response
+
+```json
+{
+  "success": true,
+  "onchain": {
+    "order": {
+      "maker": "0xMarketMaker000000000000000000000000000001",
+      "seriesId": "48392018273645019283746501928374650192837465019283746501928374650",
+      "optionAmount": "10000000",
+      "premiumAmount": "1200000",
+      "makerSelling": true,
+      "taker": "0x0000000000000000000000000000000000000000",
+      "validUntil": 1717189320,
+      "nonce": 42
+    },
+    "makerSignature": "0xdeadbeef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890ab1c",
+    "settlementAddress": "0xC6Eb814Cc01189e20B2DB2D2a22Ed2DcAC404992",
+    "domain": {
+      "name": "ConvallaxRFQSettlement",
+      "version": "1",
+      "chainId": 80002,
+      "verifyingContract": "0xC6Eb814Cc01189e20B2DB2D2a22Ed2DcAC404992"
+    }
+  }
+}
+```
+
+---
+
+## Calling fill() On-Chain
+
+Use the `onchain.order` and `onchain.makerSignature` from the response to call `fill()` on `ConvallaxRFQSettlement`. The contract verifies the market maker's signature and executes an atomic swap: USDC moves from the taker to the maker (or vice versa) and option tokens move in the opposite direction — all in a single transaction.
+
+```javascript
+// Using ethers.js v6
+const settlement = new ethers.Contract(
+  "0xC6Eb814Cc01189e20B2DB2D2a22Ed2DcAC404992",
+  ConvallaxRFQSettlementABI,
+  signer
+);
+
+const tx = await settlement.fill(order, makerSignature);
+await tx.wait();
+console.log("Trade settled:", tx.hash);
+```
+
+The `order` object you pass to `fill()` must match the `onchain.order` fields exactly — the contract re-computes the EIP-712 digest and compares it against `makerSignature`.
+
+---
+
+## Required Approvals
+
+Before calling `fill()`, make sure the settlement contract has sufficient allowances. The exact approvals you need depend on your trade direction:
+
+<Steps>
+  <Step title="Taker buying options (makerSelling = true)">
+    You pay USDC to the market maker. Approve the settlement contract to spend at least `premiumAmount` raw USDC from your wallet:
+
+    ```javascript
+    // premiumAmount is the raw uint256 string from onchain.order.premiumAmount
+    await usdc.approve(
+      "0xC6Eb814Cc01189e20B2DB2D2a22Ed2DcAC404992",
+      order.premiumAmount
+    );
+    ```
+  </Step>
+
+  <Step title="Taker selling options (makerSelling = false)">
+    You transfer option tokens to the market maker. Approve the settlement contract as an ERC-1155 operator on `ConvallaxCore`:
+
+    ```javascript
+    await convallaxCore.setApprovalForAll(
+      "0xC6Eb814Cc01189e20B2DB2D2a22Ed2DcAC404992",
+      true
+    );
+    ```
+  </Step>
+</Steps>
+
+Set approvals before submitting the `fill()` transaction to avoid a revert.
+
+---
+
+<Tip>
+  See the [RFQ Lifecycle guide](/guides/lifecycle) for the complete end-to-end flow — from requesting an indicative quote through signing the RFQ, winning quote selection, and calling `fill()` on-chain.
+</Tip>

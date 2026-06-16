@@ -1,0 +1,158 @@
+---
+title: "Convallax FAQ — Options, Settlement, and RFQ on Polygon"
+sidebarTitle: "FAQ"
+description: "Common questions about Convallax European options on Polymarket YES tokens: how to trade, required approvals, settlement, collateral, and cancellation."
+---
+
+Convallax issues European call and put options on Polymarket YES token prices, collateralized in USDC, and settled on Polygon. This page answers the most common questions from traders, writers, and market makers about how the protocol works — from opening a position to claiming your payout after expiry.
+
+## General
+
+<AccordionGroup>
+  <Accordion title="What is Convallax?">
+    Convallax is the options layer for prediction markets. We issue European cash-settled call and put options on Polymarket YES token prices, collateralized in USDC, and settled on Polygon. Traders get leveraged exposure to prediction market outcomes with capped downside, and market makers earn the spread by providing liquidity through our RFQ system.
+  </Accordion>
+
+  <Accordion title="How is Convallax different from just trading on Polymarket?">
+    On Polymarket, you buy YES or NO tokens with linear payoff — if YES is at 60¢ and the event happens, you profit 40¢ per token.
+
+    With Convallax options, you can express more nuanced views. A call option at strike 50¢ lets you profit from YES moving above 50¢ while only risking the premium you paid. You can also buy puts to profit from YES declining, or write options to earn premium income. Options provide leverage, defined risk, and flexibility that linear token positions cannot.
+  </Accordion>
+
+  <Accordion title="What prediction markets are supported?">
+    Convallax supports options on any Polymarket binary market for which the team has registered an option series on-chain. The current testnet deployment features the Hantavirus 2026 market with strikes from 35¢ to 75¢ and monthly expiries through December 2026.
+
+    If you'd like a specific market supported, contact us at [hello@convallax.xyz](mailto:hello@convallax.xyz).
+  </Accordion>
+
+  <Accordion title="What blockchain does Convallax use, and what is the chain ID?">
+    Convallax is deployed on **Polygon Amoy testnet** (chain ID `80002`). All option tokens are ERC-1155s on Polygon, and collateral is held in testnet USDC.
+  </Accordion>
+
+  <Accordion title="What token standard are Convallax options?">
+    Options are **ERC-1155** tokens on Polygon. Each option series has a unique `seriesId` — computed as `keccak256(conditionId, yesClobTokenId, strikeBps, expiry, optionType)` — which serves as the ERC-1155 token ID. All series share a single `ConvallaxOptionToken` contract address; your wallet balance for a given series is your option position.
+  </Accordion>
+</AccordionGroup>
+
+## Trading
+
+<AccordionGroup>
+  <Accordion title="How does pricing work?">
+    Convallax uses a **request-for-quote (RFQ)** model. When you submit a trade, market makers compete to quote you a price in real time. You always get the best available price from competing market makers, rather than trading against a fixed AMM curve.
+  </Accordion>
+
+  <Accordion title="What are calls and puts?">
+    - A **call option** profits when the YES price finishes **above** the strike price at expiry. Payoff: `max(0, S − K)`.
+    - A **put option** profits when the YES price finishes **below** the strike price at expiry. Payoff: `max(0, K − S)`.
+
+    Both are **European style** — they can only be exercised at expiry, not before.
+  </Accordion>
+
+  <Accordion title="What strikes are available?">
+    Strikes run from **5¢ to 95¢ in 5¢ increments** (5, 10, 15 … 95), giving 19 possible strikes per series. Not all strikes may be registered for every market — check the trading interface for available series.
+  </Accordion>
+
+  <Accordion title="What approvals do I need before trading?">
+    The approvals required depend on whether you are buying or selling options:
+
+    - **Buying options (taker):** Approve the `ConvallaxRFQSettlement` contract to spend your USDC — call `USDC.approve(rfqSettlement, amount)` before your first purchase.
+    - **Selling options you already hold (taker):** Approve the settlement contract to transfer your option tokens — call `optionToken.setApprovalForAll(rfqSettlement, true)`.
+
+    Writers (option issuers) must also approve `ConvallaxCore` to pull the required USDC collateral before calling `mint`.
+  </Accordion>
+
+  <Accordion title="What is the minimum trade size?">
+    The minimum trade is **1 whole option**. Options have 6 decimal places, so 1 whole option equals `1,000,000` raw token units. Quotes below this size will be rejected by the contract.
+  </Accordion>
+
+  <Accordion title="Can I cancel an RFQ order?">
+    **Yes.** If you are a market maker and want to invalidate a quote you have signed (but not yet filled), call `ConvallaxRFQSettlement.cancelNonce(nonce)`. This pre-burns the nonce so the corresponding order can never be filled on-chain, even if the signed payload is still in circulation.
+  </Accordion>
+
+  <Accordion title="Can I lose more than my premium?">
+    **No.** If you are a buyer (long), your maximum loss is the premium you paid. Options provide built-in downside protection — you can never lose more than your initial outlay.
+
+    If you are a writer (short), your loss is bounded by the collateral you posted, which covers the worst-case payout.
+  </Accordion>
+
+  <Accordion title="What happens if no market maker quotes my RFQ?">
+    If no market maker submits a valid quote within the timeout window (default 800 ms), the RFQ is rejected and no trade occurs. You are not charged anything. You can retry immediately.
+  </Accordion>
+</AccordionGroup>
+
+## Writing Options & Collateral
+
+<AccordionGroup>
+  <Accordion title="How much collateral do I need to write an option?">
+    Collateral is sized to the **maximum possible payout** of the option you are writing, in USDC (6 decimals):
+
+    - **Call writer:** `(100 − K) / 100` USDC per option, where `K` is the strike in cents. For example, writing a call at strike 60¢ requires 0.40 USDC per option.
+    - **Put writer:** `K / 100` USDC per option. Writing a put at strike 40¢ requires 0.40 USDC per option.
+
+    This collateral is held by the protocol and released pro-rata after the series settles.
+  </Accordion>
+
+  <Accordion title="When can I claim my collateral back as a writer?">
+    You can call `claimWriterCollateral(seriesId)` any time **after the series has been settled**. The contract returns your pro-rata share of the writer pool — the collateral that was not paid out to option holders. There is no deadline; unclaimed collateral remains on-chain indefinitely.
+
+    Note: `claimWriterCollateral` is a **one-shot** call per series. On first execution, your entire entitlement is paid out and your record is zeroed. Subsequent calls for the same series will revert.
+  </Accordion>
+</AccordionGroup>
+
+## Settlement
+
+<AccordionGroup>
+  <Accordion title="How are options settled?">
+    At expiry, the protocol computes a **resolution price** as the 30-minute VWAP (Volume-Weighted Average Price) of YES token trades on Polymarket during the 30 minutes immediately before the option's expiry timestamp. The resolution service signs this value as an EIP-712 attestation, and any option holder can relay the signed payload on-chain by calling `settleWithAttestation`. Settlement is then final and immediate.
+  </Accordion>
+
+  <Accordion title="Do I need to manually trigger settlement — do I have to watch the clock?">
+    **No action is required from you.** Settlement is automated: the resolution service computes and signs the VWAP result at expiry, and any holder — including the protocol's own infrastructure — can relay the attestation on-chain. In practice, settlement will be submitted promptly after expiry without you needing to monitor anything. Your payout will be waiting for you to claim at your convenience.
+  </Accordion>
+
+  <Accordion title="What is VWAP resolution?">
+    VWAP (Volume-Weighted Average Price) resolution uses the trade-weighted average YES token price on Polymarket over the 30-minute window ending at the option's expiry. This provides a fair, continuous settlement price that reflects actual market activity rather than a single end-of-period snapshot.
+  </Accordion>
+
+  <Accordion title="Can options settle at a value between 0 and 1?">
+    **Yes.** Unlike Polymarket tokens which ultimately resolve to 0 or 1, Convallax options can settle at any value in the range `[0, 100]` cents via VWAP. For example, if the 30-minute VWAP is 0.59, options settle at `resolutionBps = 59`. This allows options to capture partial probability moves even before the underlying market has fully resolved.
+  </Accordion>
+
+  <Accordion title="What happens if my option expires out of the money?">
+    If your option expires out of the money — for example, a call with strike 70¢ where the VWAP settles at 55¢ — the payoff per option is zero. You can still call `claimHolderPayout` to clean up your token balance; the on-chain burn succeeds but you receive zero USDC. The premium you paid when buying the option is your total loss.
+  </Accordion>
+
+  <Accordion title="What if I forget to claim my payout?">
+    Your payout remains available on-chain indefinitely. There is no deadline to claim — call `claimHolderPayout` (for option holders) or `claimWriterCollateral` (for writers) whenever you are ready.
+  </Accordion>
+</AccordionGroup>
+
+## Market Making
+
+<AccordionGroup>
+  <Accordion title="How do I become a market maker?">
+    Connect a WebSocket client to the maker relay at `/maker/v1/ws`, listen for RFQ broadcasts, and submit competitive quotes. See the [How to Become a Market Maker](/guides/market-maker) guide for full setup details.
+  </Accordion>
+
+  <Accordion title="Do I need special access to market-make?">
+    No special role is required. Any client that connects to the WebSocket relay and submits valid quotes can participate as a market maker. If the relay has API key authentication enabled, you'll need a key — contact us at [hello@convallax.xyz](mailto:hello@convallax.xyz).
+  </Accordion>
+
+  <Accordion title="How is the winning quote selected?">
+    For taker buys, the lowest valid price wins. For taker sells, the highest valid price wins. Quotes must also meet minimum size requirements (≥ 50% of requested size) and pass no-arbitrage checks.
+  </Accordion>
+</AccordionGroup>
+
+## Security
+
+<AccordionGroup>
+  <Accordion title="Is Convallax audited?">
+    The smart contracts have been prepared for audit with a formal specification covering the three-contract architecture, all lifecycle functions, collateral invariants, and a comprehensive test suite (51 tests). Contact us for the latest audit status.
+  </Accordion>
+
+  <Accordion title="Can the team access my funds?">
+    The contract owner can create option series and trigger emergency settlement, but **cannot** withdraw user collateral or option tokens. The `ConvallaxRFQSettlement` contract is non-custodial — it only facilitates atomic swaps and never holds funds itself.
+
+    The pause function, if activated, blocks new option minting only. Settlement and all claim functions remain fully available even when the protocol is paused, so your existing positions can always be exited.
+  </Accordion>
+</AccordionGroup>

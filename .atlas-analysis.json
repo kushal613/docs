@@ -1,0 +1,106 @@
+{
+  "projectType": "saas",
+  "projectName": "Convallax",
+  "projectDescription": "Convallax is the options layer for prediction markets — trade European cash-settled calls and puts on Polymarket YES token prices, collateralized in USDC and settled on Polygon.",
+  "theme": "luma",
+  "primaryColor": "#7C3AED",
+  "lightColor": "#A78BFA",
+  "darkColor": "#5B21B6",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "guides/testnet"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "guides/options",
+              "guides/lifecycle",
+              "guides/settlement"
+            ]
+          },
+          {
+            "group": "Market Makers",
+            "pages": [
+              "guides/market-maker",
+              "guides/websocket"
+            ]
+          },
+          {
+            "group": "Help",
+            "pages": [
+              "guides/faq"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Overview",
+            "pages": [
+              "api-reference/introduction"
+            ]
+          },
+          {
+            "group": "Trading",
+            "pages": [
+              "api-reference/quote",
+              "api-reference/rfq",
+              "api-reference/execute"
+            ]
+          },
+          {
+            "group": "Settlement",
+            "pages": [
+              "api-reference/settlement"
+            ]
+          },
+          {
+            "group": "Utilities",
+            "pages": [
+              "api-reference/faucet",
+              "api-reference/status"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "European cash-settled calls and puts on Polymarket YES token prices",
+    "Strikes in 5¢ increments from 5¢ to 95¢",
+    "USDC collateral with per-series accounting on Polygon",
+    "ERC-1155 option tokens freely transferable on-chain",
+    "Off-chain RFQ system with competitive market-maker quoting",
+    "Atomic on-chain settlement via EIP-712 signed orders (ConvallaxRFQSettlement)",
+    "VWAP-based resolution price signed by an attested resolution signer",
+    "Holder-permissionless settlement relay — any token holder can trigger settlement",
+    "WebSocket maker API for real-time RFQ broadcasting",
+    "Testnet deployment on Polygon Amoy (chain ID 80002)"
+  ],
+  "publicApiSurface": [
+    "POST /quote/indicative — model-based indicative bid/ask quote",
+    "POST /rfq — submit signed EIP-712 RFQ, receive best market-maker quote",
+    "POST /execute — accept winning quote, receive signed on-chain order",
+    "POST /settlement/prepare — compute VWAP and return signed settlement attestation",
+    "POST /faucet — request testnet USDC",
+    "GET /faucet/status — faucet pool balance",
+    "GET /maker/v1/status — relay status and connected maker count",
+    "WS /maker/v1/ws — WebSocket RFQ relay for market makers",
+    "ConvallaxCore.mint(seriesId, amount) — writer mints option tokens",
+    "ConvallaxCore.settleWithAttestation(seriesId, resolutionBps, validUntil, signature)",
+    "ConvallaxCore.claimHolderPayout(seriesId, amount)",
+    "ConvallaxCore.claimWriterCollateral(seriesId)",
+    "ConvallaxRFQSettlement.fill(order, makerSignature)",
+    "ConvallaxRFQSettlement.cancelNonce(nonce)"
+  ]
+}

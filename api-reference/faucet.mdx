@@ -1,0 +1,107 @@
+---
+title: "Faucet API — Get Testnet USDC on Polygon Amoy"
+sidebarTitle: "Faucet"
+description: "Distribute testnet USDC to a wallet on Polygon Amoy and check faucet pool status. Rate-limited to one drip per wallet per 24 hours."
+---
+
+The Convallax faucet distributes testnet USDC so you can trade options on Polygon Amoy without using real funds. Send a `POST /faucet` request with your wallet address and the relay transfers 1,000 USDC directly to your wallet on-chain. The faucet is rate-limited per wallet address — you can request a drip once every 24 hours. Check the current pool balance and configuration at any time with `GET /faucet/status`.
+
+<Note>
+  The faucet operates exclusively on **Polygon Amoy testnet** (chain ID `80002`). Tokens distributed by the faucet have no real-world monetary value.
+</Note>
+
+## POST /faucet
+
+Request a drip of testnet USDC to your wallet.
+
+<ParamField body="wallet" type="string" required>
+  The EVM wallet address that should receive the testnet USDC (e.g. `"0xYourWalletAddress"`). Must be a valid checksummed or lowercase Ethereum-format address.
+</ParamField>
+
+### Response
+
+<ResponseField name="success" type="boolean">
+  `true` when the transfer transaction was submitted successfully.
+</ResponseField>
+
+<ResponseField name="amount" type="number">
+  The amount of USDC transferred to your wallet as a number (e.g. `1000`). The default drip is 1,000 USDC.
+</ResponseField>
+
+<ResponseField name="txHash" type="string">
+  The on-chain transaction hash of the USDC transfer. Use this to verify the transfer on [Amoy Polygonscan](https://amoy.polygonscan.com).
+</ResponseField>
+
+### Example
+
+**Request**
+
+```bash
+curl -X POST https://your-relay.example.com/faucet \
+  -H "Content-Type: application/json" \
+  -d '{ "wallet": "0xYourWalletAddress" }'
+```
+
+**Response**
+
+```json
+{
+  "success": true,
+  "amount": 1000,
+  "txHash": "0xabcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890ab"
+}
+```
+
+If you request a drip before your 24-hour cooldown has elapsed, the endpoint returns `HTTP 429` with an error message indicating how many minutes remain:
+
+```json
+{
+  "success": false,
+  "error": "Rate limited — try again in 47 minutes"
+}
+```
+
+## GET /faucet/status
+
+Check whether the faucet is enabled and how much USDC remains in the pool. This endpoint requires no parameters.
+
+### Response
+
+<ResponseField name="enabled" type="boolean">
+  `true` when the faucet is operational and the on-chain environment is configured. `false` when the backend is missing required environment variables.
+</ResponseField>
+
+<ResponseField name="dripAmount" type="number">
+  The amount of USDC sent per drip request, e.g. `1000`.
+</ResponseField>
+
+<ResponseField name="cooldownMinutes" type="number">
+  The cooldown period in minutes between drips for the same wallet address, e.g. `1440` (24 hours).
+</ResponseField>
+
+<ResponseField name="poolBalance" type="number">
+  The current USDC balance remaining in the faucet pool, expressed as a floating-point number (e.g. `48320.5`). When this falls to zero, the faucet stops issuing drips until the pool is refilled.
+</ResponseField>
+
+### Example
+
+**Request**
+
+```bash
+curl https://your-relay.example.com/faucet/status
+```
+
+**Response**
+
+```json
+{
+  "enabled": true,
+  "dripAmount": 1000,
+  "cooldownMinutes": 1440,
+  "poolBalance": 48320.5
+}
+```
+
+<Tip>
+  For a complete walkthrough — adding Polygon Amoy to your wallet, getting testnet POL for gas, and placing your first trade — see the [Getting Started guide](/guides/testnet).
+</Tip>

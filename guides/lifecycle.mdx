@@ -1,0 +1,260 @@
+---
+title: "Convallax RFQ Trading Lifecycle: Quote to Settlement"
+sidebarTitle: "RFQ Lifecycle"
+description: "Step-by-step guide to trading Convallax options — from indicative quote through EIP-712 RFQ, market maker competition, and on-chain settlement."
+---
+
+All trading on Convallax flows through a **request-for-quote (RFQ)** system. You submit a signed trade request, competing market makers respond with live prices, and the winning quote settles atomically on-chain in a single transaction. No funds move until you call `fill()` yourself — every earlier step is off-chain coordination only.
+
+## Status Flow
+
+```text
+indicative quote (optional)
+        │
+        ▼
+  signed RFQ submitted
+        │
+        ▼
+  market makers quote (800 ms window)
+        │
+        ├─── valid quotes received ──▶ best quote selected ──▶ POST /execute ──▶ fill() on-chain
+        │
+        └─── no valid quotes ──▶ rejected
+```
+
+## Step-by-Step Flow
+
+<Tip>
+  Before your first trade, approve the `ConvallaxRFQSettlement` contract to spend your USDC (if you are buying) and set ERC-1155 approval for it to transfer your option tokens (if you are selling). Without these approvals, `fill()` will revert.
+</Tip>
+
+<Steps>
+  <Step title="Request an indicative quote (optional)">
+    Before committing to a trade, request a model-based indicative price to see the expected bid/ask spread. No signature is required at this stage — it is purely informational.
+
+    ```bash
+    POST /quote/indicative
+    ```
+
+    ```json
+    {
+      "conditionId": "0xa4ddc188...",
+      "yesClobTokenId": "51508280778...",
+      "strikeBps": 50,
+      "optionType": 0,
+      "expiryUnix": 1735689600,
+      "side": "buy",
+      "size": 10
+    }
+    ```
+
+    The response returns a fair value, bid, ask, and spread so you can assess the market before signing anything.
+  </Step>
+
+  <Step title="Sign an EIP-712 RFQ and submit it">
+    When you are ready to trade, your wallet signs an EIP-712 typed-data envelope that encodes your trade intent. This signature proves you authorised the request — it does **not** move any funds.
+
+    ```json
+    {
+      "primaryType": "ConvallaxRFQV1",
+      "domain": {
+        "name": "Convallax RFQ",
+        "version": "1",
+        "chainId": 80002,
+        "verifyingContract": "0x0000000000000000000000000000000000000000"
+      },
+      "message": {
+        "version": 2,
+        "rfqId": "abc-123",
+        "wallet": "0xTrader...",
+        "conditionId": "0xa4ddc188...",
+        "optionType": 0,
+        "strikeBps": 50,
+        "expiryUnix": 1735689600,
+        "tradeSide": 0,
+        "tradeSizeMicro": 10000000
+      }
+    }
+    ```
+
+    Submit the signed payload to the relay:
+
+    ```bash
+    POST /rfq
+    ```
+
+    ```json
+    {
+      "payload": { "...": "..." },
+      "signature": "0x...",
+      "signatureEncoding": "eip712"
+    }
+    ```
+
+    The relay recovers the signer from the signature and verifies it matches the declared `wallet` address before broadcasting.
+
+    <Note>
+      EIP-712 signatures express intent only. Your USDC and option tokens stay in your wallet until you call `fill()` on-chain in Step 5. You can walk away at any point before that without any funds moving.
+    </Note>
+  </Step>
+
+  <Step title="Market makers respond via WebSocket">
+    The relay broadcasts your RFQ to all connected market makers simultaneously. Each market maker has a configurable response window (default **800 ms**) to submit a competing quote:
+
+    ```json
+    {
+      "type": "quote",
+      "broadcastId": "broadcast-456",
+      "makerId": "mm-1",
+      "quote": {
+        "rfq_id": "abc-123",
+        "side": "sell",
+        "price": 0.12,
+        "size": 10
+      }
+    }
+    ```
+
+    The relay collects all responses received within the window before moving to winner selection.
+  </Step>
+
+  <Step title="Best quote is selected">
+    The relay picks the best valid quote from all responses:
+
+    | Your action | Winning quote |
+    |-------------|--------------|
+    | **Buying** options | Lowest ask price |
+    | **Selling** options | Highest bid price |
+
+    A quote is valid only if all of these conditions hold:
+
+    - `rfq_id` matches your original request
+    - The maker's side is opposite to yours (you buy → maker sells)
+    - Size is at least 50% of your requested size
+    - Price is in the open interval `(0, 1)` and within no-arbitrage bounds for the option type
+
+    If no valid quote arrives within the window, your RFQ is rejected and you can submit a new one.
+  </Step>
+
+  <Step title="Accept the quote — POST /execute">
+    Call the execute endpoint to lock in the winning quote. The relay then:
+
+    1. Resolves the `seriesId` for the option series
+    2. Verifies that the market maker holds sufficient option token inventory (auto-minting via `ConvallaxCore.mint()` if needed)
+    3. Confirms ERC-1155 and USDC approvals are set for `ConvallaxRFQSettlement`
+    4. Signs an EIP-712 `Order` struct with the market maker's key
+
+    ```bash
+    POST /execute
+    ```
+
+    ```json
+    {
+      "rfq": { "...": "..." },
+      "quote": { "...": "..." }
+    }
+    ```
+
+    The response contains the complete signed order you need to settle on-chain:
+
+    ```json
+    {
+      "onchain": {
+        "order": {
+          "maker": "0xMM...",
+          "seriesId": "123...",
+          "optionAmount": "10000000",
+          "premiumAmount": "1200000",
+          "makerSelling": true,
+          "taker": "0x0000000000000000000000000000000000000000",
+          "validUntil": 1717189320,
+          "nonce": 42
+        },
+        "makerSignature": "0x...",
+        "settlementAddress": "0xC6Eb814Cc01189e20B2DB2D2a22Ed2DcAC404992",
+        "domain": { "...": "..." }
+      }
+    }
+    ```
+
+    `taker` set to the zero address means any wallet can submit the fill — the relay will restrict it to your wallet in practice.
+  </Step>
+
+  <Step title="Call fill() on-chain to complete the trade">
+    Submit the signed order to `ConvallaxRFQSettlement.fill()` from your wallet. The settlement contract verifies the maker's EIP-712 signature, then executes the swap atomically:
+
+    ```solidity
+    ConvallaxRFQSettlement(settlementAddress).fill(order, makerSignature);
+    ```
+
+    | You are buying | You are selling |
+    |----------------|-----------------|
+    | USDC moves from your wallet to the maker | Option tokens move from your wallet to the maker |
+    | Option tokens move from the maker to you | USDC moves from the maker to you |
+
+    Both legs execute in a single transaction — if either transfer fails, the entire trade reverts. The maker's nonce is consumed on success, making the order non-replayable. Makers can also pre-cancel a nonce via `cancelNonce` before any fill occurs.
+  </Step>
+
+  <Step title="Settle the series at expiry">
+    After the option's expiry timestamp, the resolution service computes the 30-minute trade-VWAP of the YES token from Polymarket's public Data API and produces an EIP-712 attestation signed by the `resolutionSigner` key.
+
+    Any option holder (or the contract owner) can relay this attestation on-chain:
+
+    ```solidity
+    ConvallaxCore(coreAddress).settleWithAttestation(seriesId, resolutionBps, validUntil, signature);
+    ```
+
+    Settlement writes `resolutionBps` (the final settlement value, 0–100) to the series and computes the per-option payoff for holders. This function can only be called once per series — subsequent calls revert.
+  </Step>
+
+  <Step title="Claim your payout">
+    Once the series is settled, burn your option tokens to receive your USDC payout:
+
+    ```solidity
+    ConvallaxCore(coreAddress).claimHolderPayout(seriesId, amount);
+    ```
+
+    The contract burns `amount` of your ERC-1155 option tokens and transfers your share of the holder payout pool to your wallet. Writers reclaim their pro-rata share of unspent collateral separately:
+
+    ```solidity
+    ConvallaxCore(coreAddress).claimWriterCollateral(seriesId);
+    ```
+
+    Writer collateral claims are one-shot — the writer's collateral record is zeroed on the first successful call. Both claim functions remain open even if the contract is paused, so you can always exit your position.
+  </Step>
+</Steps>
+
+## EIP-712 Signature Domains
+
+Convallax uses three distinct EIP-712 domains, each with a separate purpose and signer:
+
+| Domain name | Purpose | Who signs |
+|-------------|---------|-----------|
+| `Convallax RFQ` | Off-chain trade intent (Step 2) | Your wallet (taker) |
+| `ConvallaxRFQSettlement` | On-chain fill order (Step 5) | Market maker |
+| `ConvallaxCore` | Settlement attestation (Step 6) | `resolutionSigner` key |
+
+The `ConvallaxRFQSettlement` EIP-712 domain parameters:
+
+| Field | Value |
+|-------|-------|
+| `name` | `ConvallaxRFQSettlement` |
+| `version` | `1` |
+| `chainId` | `80002` (Polygon Amoy) |
+| `verifyingContract` | `0xC6Eb814Cc01189e20B2DB2D2a22Ed2DcAC404992` |
+
+## Premium Calculation
+
+The relay calculates `premiumAmount` and `optionAmount` in raw USDC and option token units (both 6 decimals):
+
+```text
+optionAmount  = size × 1,000,000
+premiumAmount = price × size × 1,000,000
+```
+
+For example, buying 10 options at a price of $0.12 each:
+
+```text
+optionAmount  = 10 × 1,000,000 = 10,000,000  (= 10 whole options)
+premiumAmount = 0.12 × 10 × 1,000,000 = 1,200,000  (= 1.20 USDC)
+```

@@ -1,0 +1,248 @@
+---
+title: "POST /rfq — Submit a Signed EIP-712 Request for Quote"
+sidebarTitle: "Submit RFQ"
+description: "Submit an EIP-712 signed RFQ to the relay. Market makers compete to quote the best price, and the relay returns the single winning bid or ask."
+---
+
+Call this endpoint to submit a signed EIP-712 request for quote to the Convallax relay. The relay verifies your signature, broadcasts the RFQ to all connected market makers and the internal pricing engine simultaneously, waits for responses, and returns the single best quote it received — the lowest ask if you are buying, or the highest bid if you are selling.
+
+<Note>
+  The relay broadcasts to all connected market makers in parallel and waits a short window before selecting the winner. Quotes that arrive after the deadline are discarded.
+</Note>
+
+<Warning>
+  If no market maker submits a valid quote within the timeout window, the relay may return no winning quote. Always check `success` and the presence of a `quote` object before proceeding to `/execute`.
+</Warning>
+
+---
+
+## Request
+
+<ParamField body="payload" type="object" required>
+  The EIP-712 typed data payload conforming to the `ConvallaxRFQV1` message type. Build this object on the frontend and ask the user's wallet to sign it before calling this endpoint.
+
+  <Expandable title="payload fields">
+    <ParamField body="version" type="number" required>
+      Message schema version. Use `2`.
+    </ParamField>
+
+    <ParamField body="rfqId" type="string" required>
+      A unique identifier for this RFQ — typically a UUID v4 generated client-side (e.g. `"abc-123"`).
+    </ParamField>
+
+    <ParamField body="wallet" type="string" required>
+      The checksummed Ethereum address of the taker wallet whose private key produced `signature` (e.g. `"0xTrader..."`).
+    </ParamField>
+
+    <ParamField body="conditionId" type="string" required>
+      The Polymarket market condition ID for the underlying prediction market (e.g. `"0xa4ddc188..."`).
+    </ParamField>
+
+    <ParamField body="optionType" type="number" required>
+      `0` = Call, `1` = Put.
+    </ParamField>
+
+    <ParamField body="strikeBps" type="number" required>
+      Strike price expressed in basis points of the YES token price. Valid range is `5`–`95` (i.e. 0.05–0.95), in multiples of 5.
+    </ParamField>
+
+    <ParamField body="expiryUnix" type="number" required>
+      Option expiry as a Unix timestamp (seconds). Must be a future timestamp.
+    </ParamField>
+
+    <ParamField body="tradeSide" type="number" required>
+      `0` = buy (taker purchases options), `1` = sell (taker sells options).
+    </ParamField>
+
+    <ParamField body="tradeSizeMicro" type="number" required>
+      Number of option contracts the taker wants to trade, in raw 1e6 units. For example, 10 contracts = `10000000`.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="signature" type="string" required>
+  The EIP-712 signature produced by the taker wallet over the `payload` object (e.g. `"0x1b3a..."`). Must be a `0x`-prefixed hex string of at least 132 characters.
+</ParamField>
+
+<ParamField body="signatureEncoding" type="string" required>
+  Must be `"eip712"`. Any other value returns a `400` error.
+</ParamField>
+
+### EIP-712 Typed Data Example
+
+Construct and sign the following typed data object in your frontend. Pass the resulting signature and the `message` object (as `payload`) in the request body.
+
+```json
+{
+  "primaryType": "ConvallaxRFQV1",
+  "domain": {
+    "name": "Convallax RFQ",
+    "version": "1",
+    "chainId": 80002,
+    "verifyingContract": "0x0000000000000000000000000000000000000000"
+  },
+  "types": {
+    "ConvallaxRFQV1": [
+      { "name": "version",        "type": "uint256" },
+      { "name": "rfqId",          "type": "string"  },
+      { "name": "wallet",         "type": "address" },
+      { "name": "conditionId",    "type": "string"  },
+      { "name": "optionType",     "type": "uint256" },
+      { "name": "strikeBps",      "type": "uint256" },
+      { "name": "expiryUnix",     "type": "uint256" },
+      { "name": "tradeSide",      "type": "uint256" },
+      { "name": "tradeSizeMicro", "type": "uint256" }
+    ]
+  },
+  "message": {
+    "version": 2,
+    "rfqId": "abc-123",
+    "wallet": "0xTrader...",
+    "conditionId": "0xa4ddc188...",
+    "optionType": 0,
+    "strikeBps": 50,
+    "expiryUnix": 1735689600,
+    "tradeSide": 0,
+    "tradeSizeMicro": 10000000
+  }
+}
+```
+
+---
+
+## Response
+
+<ResponseField name="success" type="boolean">
+  `true` when the relay successfully processed the RFQ and found at least one valid quote.
+</ResponseField>
+
+<ResponseField name="quote" type="object">
+  The winning quote selected by the relay.
+
+  <Expandable title="quote fields">
+    <ResponseField name="quote.rfq_id" type="string">
+      Echo of the `rfqId` from your payload, confirming which RFQ this quote belongs to.
+    </ResponseField>
+
+    <ResponseField name="quote.side" type="string">
+      `"buy"` or `"sell"` — the taker's side, mirroring your `tradeSide`.
+    </ResponseField>
+
+    <ResponseField name="quote.price" type="number">
+      The winning quoted price per option, as a decimal between 0 and 1 (e.g. `0.12` = $0.12 USDC per contract).
+    </ResponseField>
+
+    <ResponseField name="quote.size" type="number">
+      The number of whole option contracts the market maker is willing to fill at `price`.
+    </ResponseField>
+
+    <ResponseField name="quote.makerId" type="string">
+      Identifier of the market maker that submitted the winning quote (e.g. `"mm-1"`).
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="meta" type="object">
+  Diagnostic metadata about the auction round.
+
+  <Expandable title="meta fields">
+    <ResponseField name="meta.quotesReceived" type="number">
+      Total number of valid external quotes the relay received before the deadline.
+    </ResponseField>
+
+    <ResponseField name="meta.timeMs" type="number">
+      Wall-clock time in milliseconds the relay waited before closing the auction.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+## Example
+
+### Request
+
+```bash
+curl -X POST https://your-relay.example.com/rfq \
+  -H "Content-Type: application/json" \
+  -d '{
+    "payload": {
+      "version": 2,
+      "rfqId": "abc-123",
+      "wallet": "0xTraderAbCd1234000000000000000000000000Dead",
+      "conditionId": "0xa4ddc188b96f4a5c6e5d7a0b2e13f9c123456789abcdef0123456789abcdef01",
+      "optionType": 0,
+      "strikeBps": 50,
+      "expiryUnix": 1735689600,
+      "tradeSide": 0,
+      "tradeSizeMicro": 10000000
+    },
+    "signature": "0x1b3af2c9e4d85a762b0fe1c3d5a7b8e9f0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef1c",
+    "signatureEncoding": "eip712"
+  }'
+```
+
+### Response
+
+```json
+{
+  "success": true,
+  "quote": {
+    "rfq_id": "abc-123",
+    "side": "buy",
+    "price": 0.12,
+    "size": 10,
+    "makerId": "mm-1"
+  },
+  "meta": {
+    "quotesReceived": 3,
+    "timeMs": 802
+  }
+}
+```
+
+---
+
+## EIP-712 Signing
+
+Your frontend constructs the `ConvallaxRFQV1` typed data object — domain, types, and message — then calls `eth_signTypedData_v4` via the user's connected wallet (e.g. MetaMask or WalletConnect). The resulting hex signature proves trade intent without moving any funds on-chain.
+
+```javascript
+// Using ethers.js v6
+const domain = {
+  name: "Convallax RFQ",
+  version: "1",
+  chainId: 80002,
+  verifyingContract: "0x0000000000000000000000000000000000000000",
+};
+
+const types = {
+  ConvallaxRFQV1: [
+    { name: "version",        type: "uint256" },
+    { name: "rfqId",          type: "string"  },
+    { name: "wallet",         type: "address" },
+    { name: "conditionId",    type: "string"  },
+    { name: "optionType",     type: "uint256" },
+    { name: "strikeBps",      type: "uint256" },
+    { name: "expiryUnix",     type: "uint256" },
+    { name: "tradeSide",      type: "uint256" },
+    { name: "tradeSizeMicro", type: "uint256" },
+  ],
+};
+
+const message = {
+  version: 2,
+  rfqId: crypto.randomUUID(),
+  wallet: await signer.getAddress(),
+  conditionId: "0xa4ddc188...",
+  optionType: 0,
+  strikeBps: 50,
+  expiryUnix: 1735689600,
+  tradeSide: 0,
+  tradeSizeMicro: 10_000_000,
+};
+
+const signature = await signer.signTypedData(domain, types, message);
+```
+
+The relay re-derives the signer from the typed data and signature and rejects the request if it does not match `payload.wallet`. See the [RFQ Lifecycle guide](/guides/lifecycle) for the complete end-to-end flow from indicative quote through on-chain settlement.

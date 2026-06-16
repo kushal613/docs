@@ -1,0 +1,142 @@
+---
+title: "Understanding Convallax Options on Prediction Markets"
+sidebarTitle: "Options"
+description: "Learn how European cash-settled calls and puts on Polymarket YES tokens work — strikes, payoffs, collateral, and ERC-1155 option tokens."
+---
+
+Convallax issues European cash-settled options on the YES token price of Polymarket binary markets. Each option gives you exposure to whether a market's implied probability finishes above or below a chosen strike at expiry — without ever touching the underlying YES tokens directly. All collateral and settlement are denominated in USDC on Polygon.
+
+## The Underlying
+
+The underlying asset for every Convallax option is the **YES token price** of a specific Polymarket binary market, denoted **S**. Because Polymarket YES tokens represent outcome probabilities, S is always bounded between 0 and 1:
+
+| Price | Meaning |
+|-------|---------|
+| **S = 0** | Market prices the event at 0% probability — NO wins |
+| **S = 0.65** | Market prices the event at 65% probability |
+| **S = 1** | Market prices the event at 100% probability — YES wins |
+
+At expiry, Convallax settles against the **30-minute trade-VWAP** of the YES token ending at the option's expiry timestamp. This settlement value is computed off-chain from Polymarket's public Data API, then signed by the `resolutionSigner` key and relayed on-chain via `settleWithAttestation`.
+
+## Calls and Puts
+
+| Type | You profit when… | Payoff at expiry |
+|------|------------------|-----------------|
+| **Call** | YES price finishes **above** strike K | `max(0, S − K)` |
+| **Put** | YES price finishes **below** strike K | `max(0, K − S)` |
+
+<Warning>
+  If the YES price finishes exactly at or on the wrong side of your strike, your option expires worthless and you receive no payout. Never pay more premium than you are willing to lose entirely.
+</Warning>
+
+<Tabs>
+  <Tab title="Call option">
+    A **call option** at strike K = 50¢ pays out when the YES price finishes above 50¢ at expiry.
+
+    | Settlement price (S) | Payoff per option |
+    |----------------------|------------------|
+    | S = 0.80 | **30¢** (0.80 − 0.50) |
+    | S = 1.00 (YES wins) | **50¢** — maximum payout |
+    | S = 0.50 or below | **0¢** — expires worthless |
+
+    **When to buy a call:** You believe the market is underpricing the probability of a YES outcome — the current YES price is lower than you expect it to finish.
+  </Tab>
+  <Tab title="Put option">
+    A **put option** at strike K = 60¢ pays out when the YES price finishes below 60¢ at expiry.
+
+    | Settlement price (S) | Payoff per option |
+    |----------------------|------------------|
+    | S = 0.30 | **30¢** (0.60 − 0.30) |
+    | S = 0.00 (NO wins) | **60¢** — maximum payout |
+    | S = 0.60 or above | **0¢** — expires worthless |
+
+    **When to buy a put:** You believe the market is overpricing the probability of a YES outcome — the current YES price is higher than you expect it to finish.
+  </Tab>
+</Tabs>
+
+## Strikes
+
+Strikes are quoted in cents and available in **5¢ increments** across the full probability range:
+
+```text
+5¢  10¢  15¢  20¢  25¢  30¢  35¢  40¢  45¢  50¢
+55¢  60¢  65¢  70¢  75¢  80¢  85¢  90¢  95¢
+```
+
+This gives you 19 distinct strikes, covering everything from deep out-of-the-money to deep in-the-money positions. On-chain, strikes are stored as **`strikeBps`** — basis points of $1 — so a 50¢ strike is stored as `strikeBps = 50`. The `strikeBps` value is part of the series identifier and is immutable once a series is created.
+
+## Long vs Short
+
+You can take either side of every option:
+
+| Position | Action | Maximum risk | Maximum reward |
+|----------|--------|-------------|----------------|
+| **Long** (buyer) | Pay premium upfront; receive option tokens | Limited to premium paid | Max payoff minus premium paid |
+| **Short** (writer) | Post USDC collateral; receive premium | Max payoff minus premium received | Limited to premium received |
+
+- **Buying** an option gives you leveraged directional exposure with capped downside — your loss is bounded by the premium you paid.
+- **Writing** (selling) an option earns premium income but requires you to post USDC collateral equal to the worst-case payout. You keep any collateral that exceeds the final holder payout pool after settlement.
+
+## Option Tokens (ERC-1155)
+
+Every option series is represented as an **ERC-1155 token** on Polygon. The token ID equals the `seriesId`, derived deterministically from the series parameters:
+
+```text
+seriesId = keccak256(conditionId, yesClobTokenId, strikeBps, expiry, optionType)
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `conditionId` | `bytes32` | Polymarket market condition ID |
+| `yesClobTokenId` | `uint256` | Polymarket YES CLOB token ID |
+| `strikeBps` | `uint256` | Strike in basis points of $1 (e.g. `50` = 50¢) |
+| `expiry` | `uint256` | Unix timestamp of option expiry |
+| `optionType` | `uint8` | `0` = Call, `1` = Put |
+
+Only the `ConvallaxCore` contract can mint and burn option tokens — the `ConvallaxOptionToken` ERC-1155 contract enforces this at the constructor level. Collateral, supply, and claim accounting are all tracked per `seriesId` inside `ConvallaxCore`, keeping each series fully isolated.
+
+Once minted, option tokens are standard ERC-1155 tokens: you can transfer, trade, or hold them like any other on-chain asset until expiry.
+
+## Collateral Requirements
+
+Writers must deposit USDC equal to the **maximum possible holder payout** for every option they mint. This fully collateralizes every outstanding option token.
+
+| Option type | Collateral formula | Plain English |
+|------------|-------------------|--------------|
+| **Call** at strike K | `amount × (100 − K) / 100` | Cover the max payoff if YES wins (S = 1) |
+| **Put** at strike K | `amount × K / 100` | Cover the max payoff if NO wins (S = 0) |
+
+All arithmetic uses integer math — multiplications precede divisions to preserve precision under USDC's 6-decimal representation.
+
+<Accordion title="Worked example: minting 10 call options at K = 50¢">
+  - Strike: 50¢ → `strikeBps = 50`
+  - Maximum call payoff: 1.00 − 0.50 = **50¢ per option**
+  - Collateral formula: `10 × (100 − 50) / 100 = 10 × 0.50 = 5.00 USDC`
+
+  You deposit **5.00 USDC** into `ConvallaxCore` and receive **10 call option tokens** (ERC-1155, 6 decimals = `10,000,000` raw).
+
+  If the market settles at S = 0.80, the per-option payoff is 0.80 − 0.50 = 30¢. The holder pool receives `10 × 0.30 = 3.00 USDC`. You reclaim the remaining `5.00 − 3.00 = 2.00 USDC` via `claimWriterCollateral`.
+</Accordion>
+
+<Accordion title="Worked example: minting 5 put options at K = 60¢">
+  - Strike: 60¢ → `strikeBps = 60`
+  - Maximum put payoff: **60¢ per option** (if YES resolves at 0)
+  - Collateral formula: `5 × 60 / 100 = 5 × 0.60 = 3.00 USDC`
+
+  You deposit **3.00 USDC** into `ConvallaxCore` and receive **5 put option tokens** (`5,000,000` raw).
+
+  If the market settles at S = 0.25, the per-option payoff is 0.60 − 0.25 = 35¢. The holder pool receives `5 × 0.35 = 1.75 USDC`. You reclaim `3.00 − 1.75 = 1.25 USDC` via `claimWriterCollateral`.
+</Accordion>
+
+## Units and Decimals
+
+All on-chain values use integer representations. Keep the following conversions in mind when interacting with the contracts directly:
+
+| Quantity | Decimals | Raw value example | Human value |
+|----------|----------|-------------------|-------------|
+| USDC | 6 | `1,000,000` | 1.00 USDC |
+| Option tokens | 6 | `1,000,000` | 1 whole option |
+| `strikeBps` | — (integer) | `50` | $0.50 (50¢) strike |
+| Settlement value `resolutionBps` | — (integer, 0–100) | `75` | S = 0.75 (75¢) |
+
+Premium bounds follow directly from collateral logic: a call premium must be ≤ `1 − K` and a put premium must be ≤ `K`. Paying more than the maximum payoff for an option would be an immediate arbitrage loss.

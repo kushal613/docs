@@ -1,0 +1,63 @@
+---
+title: "Convallax API Reference — REST & WebSocket Trading"
+sidebarTitle: "Overview"
+description: "Full reference for the Convallax relay API: indicative quotes, RFQ price discovery, trade execution, on-chain settlement, and the maker WebSocket."
+---
+
+The Convallax relay exposes a set of REST endpoints and a WebSocket interface that together cover the full options trading lifecycle — from fetching an indicative price to receiving a maker-signed on-chain order ready to fill. All premium amounts are denominated in USDC and settled on Polygon. The underlying instruments are European, cash-settled calls and puts on Polymarket YES token prices.
+
+## Base URL
+
+The relay runs as a Node.js HTTP server. In local development it listens on port `3001` by default; in production, point your client at your deployed relay domain.
+
+```text
+# Local development
+http://localhost:3001
+
+# Production
+https://your-relay.example.com
+```
+
+## Authentication
+
+Most REST endpoints are open — no API key is required to fetch quotes, submit RFQs, or trigger settlement. The WebSocket maker endpoint optionally enforces an API key; pass it as a query parameter when connecting:
+
+```text
+wss://your-relay.example.com/maker/v1/ws?apiKey=<your-key>
+```
+
+If no API key has been configured on the relay, the WebSocket endpoint accepts connections without one.
+
+## Endpoints Summary
+
+The table below lists every endpoint the relay exposes.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/` | Health check — returns `"Server is running"`. |
+| `POST` | `/quote/indicative` | Model-based indicative bid/ask. No signature required. |
+| `POST` | `/rfq` | Submit a signed EIP-712 RFQ; receive the best maker quote. |
+| `POST` | `/execute` | Accept a winning quote; receive a maker-signed on-chain order. |
+| `POST` | `/settlement/prepare` | Compute VWAP resolution price and return a signed attestation. |
+| `POST` | `/faucet` | Drip testnet USDC to a wallet (rate-limited). |
+| `GET` | `/faucet/status` | Faucet configuration and remaining pool balance. |
+| `GET` | `/maker/v1/status` | Relay status: protocol version and connected maker count. |
+| `WS` | `/maker/v1/ws` | Real-time RFQ distribution channel for market makers. |
+
+## On-Chain Contracts
+
+After `/execute` returns a maker-signed order, you interact directly with the Convallax smart contracts to complete the trade and claim payouts.
+
+| Contract | Address | Method | Purpose |
+|----------|---------|--------|---------|
+| `ConvallaxRFQSettlement` | `0xC6Eb814Cc01189e20B2DB2D2a22Ed2DcAC404992` | `fill(order, makerSignature)` | Execute the atomic option ↔ USDC swap on-chain. |
+| `ConvallaxCore` | `0xc760F8f6B8830463822be9F68eB10e1b5Dace378` | `settleWithAttestation(...)` | Submit the relay's signed resolution attestation to settle a series. |
+| `ConvallaxCore` | `0xc760F8f6B8830463822be9F68eB10e1b5Dace378` | `claimHolderPayout(seriesId, amount)` | Claim the cash payout owed to the option holder after settlement. |
+| `ConvallaxCore` | `0xc760F8f6B8830463822be9F68eB10e1b5Dace378` | `claimWriterCollateral(seriesId)` | Reclaim the writer's remaining USDC collateral after settlement. |
+| `ConvallaxRFQSettlement` | `0xC6Eb814Cc01189e20B2DB2D2a22Ed2DcAC404992` | `cancelNonce(nonce)` | Pre-burn an unused nonce to prevent replay. |
+
+The `settlementAddress` and EIP-712 domain returned by `/execute` always reflect the live deployment, so prefer reading them from the response rather than hard-coding them.
+
+<Note>
+  The API and all contracts operate on **Polygon Amoy testnet** (chain ID **80002**). Do not send mainnet assets to these addresses.
+</Note>

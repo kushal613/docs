@@ -1,0 +1,69 @@
+---
+title: "Convallax: European Options on Polymarket Outcomes"
+sidebarTitle: "Introduction"
+description: "Trade European calls and puts on Polymarket YES token prices: ERC-1155 tokens, USDC-collateralized, settled on Polygon with fully bounded downside."
+---
+
+Convallax is the options layer for prediction markets. It issues European cash-settled calls and puts on the YES outcome price of Polymarket binary markets — giving traders a way to take leveraged directional views with known, bounded downside. All positions are collateralized in USDC, represented as ERC-1155 tokens, and settled on Polygon. This documentation covers how options work, how to trade them, how market makers connect to the RFQ relay, and how to interact with the contracts directly.
+
+## Get Started
+
+<CardGroup cols={2}>
+  <Card title="How Options Work" icon="chart-line" href="/guides/options">
+    Understand calls, puts, strikes, and payoff curves on Polymarket YES token prices.
+  </Card>
+  <Card title="RFQ Lifecycle" icon="arrows-rotate" href="/guides/lifecycle">
+    Follow a trade from quote request through atomic on-chain settlement.
+  </Card>
+  <Card title="Settlement & Resolution" icon="gavel" href="/guides/settlement">
+    Learn how options are settled at expiry using attested VWAP resolution prices.
+  </Card>
+  <Card title="API Reference" icon="code" href="/api-reference/introduction">
+    Explore REST and WebSocket endpoints for programmatic trading and quoting.
+  </Card>
+</CardGroup>
+
+## For Traders
+
+Take leveraged positions on prediction market outcomes with capped, predefined risk. You buy an option, pay a premium in USDC, and hold an ERC-1155 token representing your position until expiry.
+
+<Steps>
+  <Step title="Pick a market">
+    Browse active Polymarket binary markets. Choose a strike price from the fixed grid and an expiry date, then decide whether you want a call (betting YES goes up) or a put (betting YES goes down).
+  </Step>
+  <Step title="Get a quote">
+    Submit a request for quote (RFQ). Market makers receive your request and compete to offer the best price. You see live quotes ranked by premium.
+  </Step>
+  <Step title="Trade on-chain">
+    Accept the best quote. The market maker countersigns an EIP-712 order off-chain, and you call `fill()` on `ConvallaxRFQSettlement` to atomically swap USDC for option tokens in a single transaction — no custody, no escrow delay.
+  </Step>
+  <Step title="Settle at expiry">
+    After expiry, the resolution service computes the 30-minute trade VWAP of the YES token and publishes a signed attestation on-chain. If your option finished in the money, call `claimHolderPayout()` to burn your tokens and receive USDC.
+  </Step>
+</Steps>
+
+## For Market Makers
+
+Connect to the WebSocket-based RFQ relay, receive live quote requests, and earn the spread on every filled trade. Quotes are signed off-chain; settlement is atomic and non-custodial.
+
+<CardGroup cols={2}>
+  <Card title="Become a Market Maker" icon="building-columns" href="/guides/market-maker">
+    Connect to the relay, receive RFQ broadcasts, and submit competitive signed quotes.
+  </Card>
+  <Card title="WebSocket Reference" icon="plug" href="/guides/websocket">
+    Full message schema reference for the maker WebSocket API, including all message types and fields.
+  </Card>
+</CardGroup>
+
+## Contract Addresses
+
+All Convallax contracts are deployed on **Polygon Amoy testnet** (chain ID `80002`). There is no real money at risk on testnet.
+
+| Contract | Address |
+|---|---|
+| **ConvallaxCore** | `0xc760F8f6B8830463822be9F68eB10e1b5Dace378` |
+| **ConvallaxOptionToken** | `0xd6F69CecCdf846563bE20A860F0A38D3e9324959` |
+| **ConvallaxRFQSettlement** | `0xC6Eb814Cc01189e20B2DB2D2a22Ed2DcAC404992` |
+| **USDC** | `0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582` |
+
+View any contract on [Amoy Polygonscan](https://amoy.polygonscan.com).

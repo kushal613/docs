@@ -1,0 +1,131 @@
+---
+title: "POST /quote/indicative — Indicative Option Price"
+sidebarTitle: "Indicative Quote"
+description: "Fetch a model-based indicative bid/ask for a Convallax option. No wallet or signature required. Use this for price display and pre-trade checks."
+---
+
+The `/quote/indicative` endpoint returns a bid, ask, and fair value for the option you describe. The response is instantaneous and requires no wallet connection or EIP-712 signature. Because the quote comes directly from the Convallax pricing model rather than from a live market maker, treat it as indicative only: the price you pay on execution may differ.
+
+<Note>
+  This quote is indicative and non-binding. To receive a firm, maker-signed quote that you can execute on-chain, use [POST /rfq](/api-reference/rfq) instead.
+</Note>
+
+## Request
+
+**Endpoint:** `POST /quote/indicative`  
+**Content-Type:** `application/json`
+
+<ParamField body="conditionId" type="string" required>
+  The Polymarket market condition ID for the underlying binary market. This is the `conditionId` from the Polymarket CLOB API and uniquely identifies the market that the option settles against.
+</ParamField>
+
+<ParamField body="yesClobTokenId" type="string" required>
+  The Polymarket YES CLOB token ID for the underlying market. Together with `conditionId`, this pins the specific outcome token whose price the option tracks.
+</ParamField>
+
+<ParamField body="strikeBps" type="number" required>
+  The option strike expressed in basis points of $1. A value of `50` means a strike of $0.50 (50%). Valid range is **5–95** inclusive, in multiples of 5.
+</ParamField>
+
+<ParamField body="optionType" type="number" required>
+  The option type. Pass `0` for a **call** (pays out when the YES price exceeds the strike at expiry) or `1` for a **put** (pays out when the YES price is below the strike at expiry).
+</ParamField>
+
+<ParamField body="expiryUnix" type="number" required>
+  Option expiry as a Unix timestamp (seconds since epoch). The pricing model uses this to compute time-to-expiry in days.
+</ParamField>
+
+<ParamField body="side" type="string" required>
+  The direction of your intended trade. Pass `"buy"` if you want to purchase the option (taker buys, maker sells) or `"sell"` if you want to write/sell it. The response `price` field reflects the relevant side of the spread.
+</ParamField>
+
+<ParamField body="size" type="number" required>
+  The number of whole option contracts you intend to trade. Must be a positive integer. The per-contract premium shown in the response is independent of size; multiply by `size` to get the total premium in USDC.
+</ParamField>
+
+<Tip>
+  `strikeBps` must be a multiple of 5 between **5 and 95** inclusive. For example, `5`, `10`, `50`, `75`, and `95` are all valid; `51` or `100` are not.
+</Tip>
+
+## Response
+
+A successful response has HTTP status `200` and the following JSON shape:
+
+```json
+{
+  "success": true,
+  "bid": 0.1012,
+  "ask": 0.1398,
+  "fairValue": 0.120183,
+  "spread_bps": 386,
+  "price": 0.1398,
+  "side": "buy"
+}
+```
+
+<ResponseField name="success" type="boolean">
+  `true` when the quote was computed successfully. `false` on validation errors, accompanied by an `error` string.
+</ResponseField>
+
+<ResponseField name="bid" type="number">
+  The model's indicative bid price per contract in USDC (the price at which the maker would buy the option from you). Rounded to four decimal places.
+</ResponseField>
+
+<ResponseField name="ask" type="number">
+  The model's indicative ask price per contract in USDC (the price at which the maker would sell the option to you). Always greater than `bid`. Rounded to four decimal places.
+</ResponseField>
+
+<ResponseField name="fairValue" type="number">
+  The model's mid-price estimate before spread adjustments. Rounded to six decimal places.
+</ResponseField>
+
+<ResponseField name="spread_bps" type="number">
+  The full bid-ask spread in basis points: `(ask − bid) × 10 000`.
+</ResponseField>
+
+<ResponseField name="price" type="number">
+  The single actionable price for the requested `side`: equal to `ask` when `side` is `"buy"` and `bid` when `side` is `"sell"`. Use this as the expected premium per contract.
+</ResponseField>
+
+<ResponseField name="side" type="string">
+  Echoes the requested side: `"buy"` or `"sell"`.
+</ResponseField>
+
+## Example
+
+<Tabs>
+  <Tab title="cURL">
+
+```bash
+curl -X POST https://your-relay.example.com/quote/indicative \
+  -H "Content-Type: application/json" \
+  -d '{
+    "conditionId":    "0xabc123...def456",
+    "yesClobTokenId": "0x111222...333444",
+    "strikeBps":      50,
+    "optionType":     0,
+    "expiryUnix":     1750000000,
+    "side":           "buy",
+    "size":           10
+  }'
+```
+
+  </Tab>
+  <Tab title="Response">
+
+```json
+{
+  "success":    true,
+  "bid":        0.1012,
+  "ask":        0.1398,
+  "fairValue":  0.120183,
+  "spread_bps": 386,
+  "price":      0.1398,
+  "side":       "buy"
+}
+```
+
+  </Tab>
+</Tabs>
+
+In this example you are requesting a **call** (`optionType: 0`) with a **50 bps** strike ($0.50) expiring at Unix timestamp `1750000000`, buying **10 contracts**. The model prices the fair value at roughly $0.12 per contract; after the bid-ask spread, you would pay $0.1398 per contract, or about $1.40 in total USDC premium for all ten contracts.

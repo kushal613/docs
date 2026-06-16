@@ -1,0 +1,213 @@
+---
+title: "Convallax Option Settlement: VWAP Resolution and Claims"
+sidebarTitle: "Settlement"
+description: "Learn how Convallax resolves options at expiry — VWAP pricing, EIP-712 signed attestations, automated settlement flow, and USDC payout claims."
+---
+
+When an option series reaches its expiry timestamp, the protocol computes a resolution price off-chain, commits it on-chain through a signed attestation, and then makes payouts available immediately for holders and writers to claim. You never need to exercise your options manually — settlement is triggered automatically by the resolution service, and you simply call the claim function when you're ready.
+
+## Resolution Price
+
+Every series settles at a single value called `resolutionBps` — an integer in the range **0 to 100** that represents the YES token price in cents at expiry. A value of `0` means the YES token is worth $0.00; a value of `100` means it is worth $1.00; values in between represent continuous probability.
+
+| `resolutionBps` | YES price at expiry | Interpretation |
+|---|---|---|
+| `0` | $0.00 | NO outcome wins outright |
+| `50` | $0.50 | Market is a coin flip |
+| `73` | $0.73 | YES is strongly favoured |
+| `100` | $1.00 | YES outcome wins outright |
+
+The smart contract accepts any integer `resolutionBps` in `[0, 100]`. Values outside this range are rejected at the protocol level.
+
+## Resolution Methods
+
+Two methods are used to determine `resolutionBps`, depending on whether the underlying Polymarket market has already resolved by expiry.
+
+<Tabs>
+  <Tab title="VWAP (Default)">
+    **Volume-Weighted Average Price** is the standard resolution method for options that expire before a market has fully resolved. It captures the continuous probability implied by real trading activity.
+
+    The resolution service executes these steps automatically at expiry:
+
+    <Steps>
+      <Step title="Fetch trades">
+        Pull all trades from the Polymarket Data API for the series' `conditionId`:
+        ```text
+        GET https://data-api.polymarket.com/trades?market=<conditionId>&limit=10000&takerOnly=false
+        ```
+      </Step>
+      <Step title="Filter the 30-minute window">
+        Keep only trades where `asset == yesClobTokenId` and the trade timestamp falls within the closed interval `[expiry − 1800s, expiry]`.
+      </Step>
+      <Step title="Compute VWAP">
+        Calculate the volume-weighted average price across filtered trades:
+        ```text
+        VWAP = Σ(price × size) / Σ(size)
+        ```
+        where `price` is in [0, 1] and `size` is the trade volume.
+      </Step>
+      <Step title="Map to resolutionBps">
+        Convert and clamp to an integer:
+        ```text
+        resolutionBps = clamp(round(VWAP × 100), 0, 100)
+        ```
+        For example, a VWAP of 0.5923 maps to `resolutionBps = 59`.
+      </Step>
+    </Steps>
+
+    If the 30-minute window contains no trades, the resolution service will not sign an attestation. In that case, the contract owner can use the break-glass `settle()` path described below.
+  </Tab>
+  <Tab title="Binary">
+    **Binary** resolution applies when the underlying Polymarket market has fully resolved at or before the option's expiry timestamp.
+
+    | Market outcome | `resolutionBps` |
+    |---|---|
+    | YES wins | `100` |
+    | NO wins | `0` |
+
+    Binary resolution uses the same EIP-712 attestation signing mechanism as VWAP — only the off-chain computation differs. The on-chain contract cannot distinguish between the two methods; it simply verifies the signature.
+  </Tab>
+</Tabs>
+
+## Settlement Attestation (EIP-712)
+
+Before settlement can be recorded on-chain, the resolution service builds a `SettlementAttestation` struct and signs it with the `resolutionSigner` private key using [EIP-712](https://eips.ethereum.org/EIPS/eip-712) typed-data signing. Any holder or the contract owner can then relay this signed tuple on-chain.
+
+### Struct definition
+
+```solidity
+struct SettlementAttestation {
+    uint256 seriesId;      // The option series being settled
+    uint16  resolutionBps; // Resolution price in the range [0, 100]
+    uint256 validUntil;    // Unix timestamp after which the attestation expires
+}
+```
+
+### EIP-712 domain
+
+| Field | Value |
+|---|---|
+| `name` | `ConvallaxCore` |
+| `version` | `1` |
+| `chainId` | `80002` (Polygon Amoy) |
+| `verifyingContract` | Deployed `ConvallaxCore` address |
+
+The attestation is valid for **15 minutes** from the moment it is created. If no one relays it within that window, the resolution service will produce a fresh attestation with an updated `validUntil`.
+
+## Settlement Flow
+
+The steps from expiry to on-chain settlement run automatically without any manual steps from you.
+
+```mermaid
+sequenceDiagram
+  participant Cron as Resolution service
+  participant API as Backend API
+  participant Signer as resolutionSigner key
+  participant Relayer as Any holder or keeper
+  participant Core as ConvallaxCore
+
+  Note over Core: block.timestamp ≥ series.expiry
+
+  Cron->>API: POST /settlement/prepare { seriesId }
+  API->>API: Fetch Polymarket trades, compute 30-min VWAP
+  API->>Signer: signTypedData(SettlementAttestation)
+  Signer-->>API: ECDSA signature
+  API-->>Relayer: { seriesId, resolutionBps, validUntil, signature }
+
+  Relayer->>Core: settleWithAttestation(seriesId, resolutionBps, validUntil, sig)
+  Core->>Core: Verify EIP-712 signature against resolutionSigner
+  Core->>Core: Compute payoffPerWhole, holderPool, writerPool
+  Note over Core: series.settled = true ✓
+```
+
+The resolution service monitors for series whose `expiry` has passed, computes `resolutionBps`, signs the attestation, and relays the transaction automatically. You do not need to watch the clock.
+
+## Two Settlement Paths
+
+`ConvallaxCore` exposes two functions that settle a series:
+
+| Function | Who can call | When to use |
+|---|---|---|
+| `settleWithAttestation(seriesId, resolutionBps, validUntil, signature)` | Any holder of that series, or the contract owner | Normal path — permissionless relay with a valid signed attestation |
+| `settle(seriesId, resolutionBps)` | Contract owner only | Break-glass emergency — bypasses signature verification; used if the signing infrastructure is unavailable or Polymarket data is disputed |
+
+The holder gate on `settleWithAttestation` exists to give participants with a direct economic interest the ability to trigger settlement themselves, without granting that right to arbitrary addresses.
+
+## Payoff Formulas
+
+Once a series is settled with resolution price `S` (`resolutionBps`) and strike `K` (`strikeBps`), each option's payoff is fixed and claimable immediately.
+
+| Option type | Payoff per whole option (USDC) |
+|---|---|
+| **Call** | `max(0, S − K) × $0.01` |
+| **Put** | `max(0, K − S) × $0.01` |
+
+The `× $0.01` factor converts from basis-point difference to USDC cents.
+
+**Worked example — call, K = 50, S = 80 (VWAP)**
+
+- Payoff per option: `(80 − 50) × $0.01 = $0.30`
+- Holder with 100 options claims: `100 × $0.30 = 30 USDC`
+- Writer posted `100 × $0.50 = 50 USDC` collateral
+- Writer reclaims residual: `50 − 30 = 20 USDC`
+
+**Worked example — put, K = 60, S = 0 (binary, NO wins)**
+
+- Payoff per option: `(60 − 0) × $0.01 = $0.60`
+- Holder with 50 options claims: `50 × $0.60 = 30 USDC`
+- Writer posted `50 × $0.60 = 30 USDC` collateral
+- Writer reclaims: `30 − 30 = 0 USDC`
+
+**Worked example — VWAP continuous, call K = 50 and put K = 65, S = 59**
+
+- Call payoff: `(59 − 50) × $0.01 = $0.09` per option
+- Put payoff: `(65 − 59) × $0.01 = $0.06` per option
+
+## Claiming Payouts
+
+<Note>
+  Claims are available immediately as soon as a series is settled. There is no waiting period, lock-up, or deadline — your payout remains on-chain indefinitely until you choose to claim it.
+</Note>
+
+### Holder Claim — `claimHolderPayout`
+
+Call this function to burn your option tokens and receive your USDC payout.
+
+```solidity
+function claimHolderPayout(uint256 seriesId, uint256 amount) external;
+```
+
+| Parameter | Description |
+|---|---|
+| `seriesId` | The series identifier for the settled option |
+| `amount` | Number of option tokens to burn and claim against |
+
+The contract burns `amount` of your ERC-1155 option tokens and transfers the corresponding USDC to your address:
+
+```text
+payout = amount × payoffPerWhole / 1,000,000
+```
+
+If the option expired out of the money (`payoffPerWhole == 0`), the tokens are still burned but no USDC is transferred. You can claim in multiple partial batches — the payout per token is constant regardless of order.
+
+### Writer Claim — `claimWriterCollateral`
+
+Call this function after settlement to reclaim the portion of your collateral that was not paid out to holders.
+
+```solidity
+function claimWriterCollateral(uint256 seriesId) external;
+```
+
+| Parameter | Description |
+|---|---|
+| `seriesId` | The series identifier for the settled option |
+
+The contract computes your pro-rata share of the remaining writer pool based on your original collateral contribution:
+
+```text
+writerPayout = writerCollateral × writerPoolRemaining / totalCollateral
+```
+
+<Warning>
+  Writer collateral is a one-shot claim. The function reads and immediately zeroes your `writerCollateral` balance before transferring USDC. Calling it a second time reverts with `NothingToClaim` — there is no partial-claim mechanism for writers.
+</Warning>

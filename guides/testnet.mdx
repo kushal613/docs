@@ -1,0 +1,147 @@
+---
+title: "Convallax on Testnet: Trade Options on Polygon Amoy"
+sidebarTitle: "Testnet Setup"
+description: "Set up your wallet on Polygon Amoy, get testnet POL and USDC, and place your first Convallax options trade — no real money required."
+---
+
+Convallax is live on **Polygon Amoy testnet** (chain ID `80002`). All option tokens, collateral, and settlement flows use testnet USDC, so you can explore every part of the protocol — minting, trading, and claiming payouts — without putting real funds at risk. This guide walks you through wallet setup, obtaining testnet tokens, and placing your first trade.
+
+<Note>
+  You are on testnet. All tokens and balances here are worthless by design. No real money is at risk at any point in this guide.
+</Note>
+
+## Prerequisites
+
+Before you start, make sure you have:
+
+- An EVM-compatible wallet (MetaMask, Rabby, or equivalent) installed in your browser
+- A small amount of testnet POL to pay for gas fees — see Step 2 below
+
+## Set Up Your Wallet
+
+<Steps>
+  <Step title="Add Polygon Amoy to your wallet">
+    Most modern wallets can detect Polygon Amoy automatically when you connect to the Convallax app. If your wallet does not add the network automatically, add it manually using these parameters:
+
+    | Parameter | Value |
+    |---|---|
+    | Network name | Polygon Amoy Testnet |
+    | RPC URL | `https://rpc-amoy.polygon.technology` |
+    | Chain ID | `80002` |
+    | Currency symbol | POL |
+    | Block explorer | `https://amoy.polygonscan.com` |
+
+    In MetaMask, go to **Settings → Networks → Add a network** and enter the values above. Once saved, switch to Polygon Amoy Testnet before proceeding.
+  </Step>
+
+  <Step title="Get testnet POL for gas">
+    Every transaction on Polygon Amoy requires a small amount of POL to cover gas. Visit the [Polygon Amoy Faucet](https://faucet.polygon.technology/), paste your wallet address, and request free testnet POL. Funds typically arrive within one to two minutes.
+
+    <Tip>
+      If the Polygon faucet is unavailable, search for "Polygon Amoy faucet" to find community-run alternatives. You only need a small amount — a few POL is enough for many transactions.
+    </Tip>
+  </Step>
+
+  <Step title="Get testnet USDC">
+    Convallax collateral and premiums are denominated in USDC. To get testnet USDC on Polygon Amoy, use the [Circle Testnet Faucet](https://faucet.circle.com):
+
+    1. Select **Polygon Amoy** as the network.
+    2. Paste your wallet address as the recipient.
+    3. Complete the captcha and submit.
+
+    Alternatively, use the Convallax built-in faucet from the app's trading interface by clicking **Get Test USDC**, or call the API directly:
+
+    ```bash
+    POST /faucet
+    { "wallet": "0xYourWalletAddress" }
+    ```
+
+    The faucet distributes up to 1,000 USDC per wallet with a 24-hour cooldown.
+
+    Once you receive USDC, import the token contract into MetaMask so your balance appears in the wallet UI:
+
+    - Go to **Import tokens → Custom token**
+    - Enter the USDC contract address: `0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582`
+    - MetaMask will fill in the symbol and decimals automatically
+  </Step>
+</Steps>
+
+## Contract Addresses
+
+All Convallax contracts are deployed on Polygon Amoy (chain ID `80002`):
+
+| Contract | Address |
+|---|---|
+| **ConvallaxCore** | `0xc760F8f6B8830463822be9F68eB10e1b5Dace378` |
+| **ConvallaxOptionToken** | `0xd6F69CecCdf846563bE20A860F0A38D3e9324959` |
+| **ConvallaxRFQSettlement** | `0xC6Eb814Cc01189e20B2DB2D2a22Ed2DcAC404992` |
+| **USDC** | `0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582` |
+
+You can inspect any contract on [Amoy Polygonscan](https://amoy.polygonscan.com) by pasting the address into the search bar.
+
+## Available Markets
+
+Convallax supports option series registered on-chain by the protocol. The current testnet deployment includes the following market:
+
+| Parameter | Value |
+|---|---|
+| Market | Will there be a Hantavirus outbreak in 2026? |
+| Strikes | 35¢ – 75¢ (5¢ increments) |
+| Expiries | Monthly, June – December 2026 |
+| Types | Calls and puts |
+| Total series | 126 |
+
+<Info>
+  New markets are added by the protocol team. If you would like a specific Polymarket market supported, reach out at [hello@convallax.xyz](mailto:hello@convallax.xyz).
+</Info>
+
+## Your First Trade
+
+<Steps>
+  <Step title="Connect your wallet">
+    Go to [convallax.xyz/predict](https://convallax.xyz/predict) and click **Connect Wallet**. Select your wallet provider, confirm the connection, and make sure the active network is **Polygon Amoy Testnet**. The app will prompt you to switch networks if you are on the wrong one.
+  </Step>
+
+  <Step title="Select an option">
+    Browse the available prediction markets. Pick a market, then choose:
+
+    - **Type** — Call (you profit if the YES price rises above your strike) or Put (you profit if the YES price falls below your strike)
+    - **Strike** — a price from the fixed grid, expressed in cents (e.g. 50¢ means a strike of $0.50)
+    - **Expiry** — the date and time at which the option settles
+  </Step>
+
+  <Step title="Set your size and approve USDC">
+    Enter the number of option contracts you want to buy. Before your first trade, you need to approve USDC spending:
+
+    - **Buying options:** approve USDC for `ConvallaxRFQSettlement`
+    - **Selling options:** approve ERC-1155 option tokens for `ConvallaxRFQSettlement`
+
+    The app surfaces these approval prompts automatically — just confirm each transaction in your wallet.
+  </Step>
+
+  <Step title="Submit your RFQ and get quotes">
+    Click **Get Quote**. Your wallet signs an EIP-712 request-for-quote message (no gas, no on-chain transaction). Market makers receive the broadcast and respond with competing prices within seconds.
+  </Step>
+
+  <Step title="Accept the best quote and fill on-chain">
+    Review the quotes shown and click **Accept** on the best one. Your wallet will prompt you to confirm a transaction calling `fill()` on `ConvallaxRFQSettlement`. This single on-chain transaction atomically swaps your USDC for ERC-1155 option tokens. Once confirmed, your position is live.
+  </Step>
+
+  <Step title="Claim your payout at expiry">
+    After the option's expiry time passes, the resolution service computes the 30-minute VWAP of the YES token and publishes a signed attestation on-chain via `settleWithAttestation()`. If your option is in the money, return to the app and click **Claim** — or call `claimHolderPayout()` directly on `ConvallaxCore` — to burn your option tokens and receive USDC.
+  </Step>
+</Steps>
+
+## Verify Your Positions On-Chain
+
+After a trade, confirm your option token balance using `cast`:
+
+```bash
+# Check your ERC-1155 balance for a specific series
+cast call 0xd6F69CecCdf846563bE20A860F0A38D3e9324959 \
+  "balanceOf(address,uint256)" \
+  <your-wallet-address> <seriesId> \
+  --rpc-url https://rpc-amoy.polygon.technology
+```
+
+Replace `<your-wallet-address>` with your address and `<seriesId>` with the series ID shown in the app or returned by the API.
